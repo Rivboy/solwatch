@@ -5,9 +5,11 @@ Rule for every module: real data only, evidence linked, inference labelled as in
 A score is never a probability, a transfer is never a sale, and unavailable data is
 shown as unavailable — never filled with invented numbers.
 
-Phases: **v1.5** = shipped in this build on free public data · **Phase 2** = Helius
-proxy + indexed history · **Phase 3** = detection engine / protocol decoders ·
-**Phase 4** = live streaming + notifications · **Phase 5** = reports, backtesting, public track record.
+Phases: **v1.5** = shipped on free public data · **Phase 2** = Helius proxy +
+indexed history · **Phase 3** = detection partials · **Phase 4 (23 Dec, v1.8)** =
+all 12 modules run live on their detail screens (RugCheck + DexScreener + RPC +
+on-device memory): 3 live, 9 partial, 0 planned · **Phase 5** = streaming,
+notifications, public track record, point-in-time backtesting.
 
 ---
 
@@ -54,7 +56,7 @@ proxy + indexed history · **Phase 3** = detection engine / protocol decoders ·
   live overlap check against scanned token's recent buyers.
 - **Feasibility:** PnL derivation is the hard, error-prone part (multi-hop swaps, partial exits).
   Start with a transparent, user-editable watchlist of trader wallets; derive win records later.
-- **Phase:** Phase 3–4. Interim: manual smart-wallet watchlist is just the existing wallet watch.
+- **Phase:** **Phase 4 basic shipped (partial)** — watched wallets vs RugCheck top holders/creator + classified recent buys/sells of the mint, tx receipts. User list is NOT labelled proven smart money; derived PnL set still Phase 5.
 
 ## 5. Liquidity lock countdown
 - **Idea:** When LP unlocks — date, amount, % of liquidity — with alerts 7d / 24h / 1h before.
@@ -63,10 +65,10 @@ proxy + indexed history · **Phase 3** = detection engine / protocol decoders ·
   lock contract state via RPC/Helius; protocol-specific decoders.
 - **Feasibility:** Protocol-by-protocol work; some locks are just LP tokens in a wallet (no unlock
   date exists — must say so). Never invent an unlock date.
-- **Phase:** **Phase 3 liquidity panel shipped (partial)** — deepest/total liquidity,
-  liquidity/market-cap ratio, pool age, buys/sells imbalance, turnover, top pairs
-  (DexScreener); LP lock status honestly **UNKNOWN**, no unlock date claimed.
-  Countdown: protocol lock decoders, alerts Phase 4.
+- **Phase:** **Phase 4 lock countdown shipped (live)** — RugCheck locker records:
+  locked USD/share, next dated unlock with day countdown, per-locker receipts,
+  <7d unlock alert. No-date records labelled, never assigned a date.
+  Scheduled push warnings + protocol-native decoding: Phase 5.
 
 ## 6. Holder churn velocity
 - **Idea:** Not just who holds, but how fast holders rotate. Fast churn + dev selling = exit in progress.
@@ -93,7 +95,9 @@ proxy + indexed history · **Phase 3** = detection engine / protocol decoders ·
   dev wallet watch, post-migration pool data (DexScreener).
 - **Feasibility:** Feasible per-launchpad; each pad has its own account layout/API stability.
   Start with the largest pad only, labelled coverage.
-- **Phase:** Phase 3.
+- **Phase:** **Phase 4 stage detection shipped (partial)** — RugCheck launchpad/
+  deploy fields + DexScreener pool types give pre-graduation / graduated /
+  no-evidence stage. No curve % invented (Pump.fun API refuses requests).
 
 ## 9. Dump replay
 - **Idea:** Pick a past rug; watch the warning signs fire minute-by-minute in the order
@@ -102,7 +106,9 @@ proxy + indexed history · **Phase 3** = detection engine / protocol decoders ·
   (no look-ahead bias), stored alert rules replayed over the timeline.
 - **Feasibility:** Needs indexed history + the detection engine first; replaying with
   today's knowledge would be dishonest, so evaluation must use only data available at each timestamp.
-- **Phase:** Phase 5 (with backtesting).
+- **Phase:** **Phase 4 evidence replay shipped (partial)** — timestamped timeline
+  (pool creation, earliest tx, price windows, stored alerts/scans). Labelled
+  reconstruction, NOT point-in-time backtest. True replay: Phase 5.
 
 ## 10. AI Analyst with receipts
 - **Idea:** Ask "why is this coin risky?" — answer only from SOLWATCH's verified evidence,
@@ -111,7 +117,9 @@ proxy + indexed history · **Phase 3** = detection engine / protocol decoders ·
   evidence IDs; no free-form blockchain "facts".
 - **Feasibility:** Feasible once evidence is stored server-side (Phase 2 proxy/store).
   Guardrail: if evidence is missing, the analyst says so instead of guessing.
-- **Phase:** Phase 5 (after server store), prototype possible on-device from scan JSON.
+- **Phase:** **Phase 4 receipts analyst shipped (partial, rule-based)** — answers
+  only from live evidence lines, each receipt-linked; explicitly not an LLM.
+  LLM over server evidence store: Phase 5.
 
 ## 11. Exposure guard
 - **Idea:** Rank the coins you hold/watch by current danger, so the riskiest position is always on top.
@@ -128,7 +136,9 @@ proxy + indexed history · **Phase 3** = detection engine / protocol decoders ·
   from DexScreener/Helius history), precision/recall/lead-time computation.
 - **Feasibility:** Needs persistent server-side alert storage + an outcome definition fixed
   in advance. Publishing only wins would break the honesty rules — misses stay on the board.
-- **Phase:** Phase 5.
+- **Phase:** **Phase 4 on-device scoreboard shipped (partial)** — stored alerts
+  judged vs later scans, false alarms kept, unresolved never counted as wins.
+  Public track record: Phase 5.
 
 ---
 
@@ -147,7 +157,9 @@ proxy + indexed history · **Phase 3** = detection engine / protocol decoders ·
    with lock status UNKNOWN (#5 partial) shipped on public data. Remaining:
    protocol decoders, confirmed-sell %, full bundle/funding tracing, liquidity
    lock countdown, launchpad watch (#8), BSC decoding (#7 full).
-4. **Phase 4:** Streaming/webhooks, Telegram alerts, smart-money overlap (#4),
-   live exposure re-ranking (#11 full).
-5. **Phase 5:** Dump replay (#9), AI Analyst (#10), lead-time scoreboard (#12),
-   shareable reports + backtesting.
+4. **Phase 4 (v1.8, 23 Dec):** all 12 modules run live on detail screens —
+   #4 overlap, #5 lock countdown, #8 graduation stage, #9 evidence replay,
+   #10 receipts analyst, #12 on-device scoreboard shipped; #2 insider graph,
+   #6 holder snapshots upgraded. Token scans now include RugCheck panels.
+5. **Phase 5:** streaming/webhooks, Telegram/push alerts, derived smart-money
+   PnL, point-in-time replay/backtesting, LLM analyst, public scoreboard.

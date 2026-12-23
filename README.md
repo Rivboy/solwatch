@@ -127,6 +127,31 @@ Shipped now, on real public data only:
   buy-vs-sell/fee-only, creator candidates, coordinated clusters) +
   `node scripts/test-v15.mjs` (23 checks).
 
+## Phase 4 additions (23 Dec 2026 — all 12 modules run live, v1.8)
+
+Every roadmap module detail screen now **runs live immediately** (editable
+input, re-runnable), ported from the Muse Space build: **3 live, 9 partial,
+0 planned**. New data source: RugCheck public API (lockers, insider graph,
+holder count, creator, launchpad) alongside DexScreener, Solana RPC via the
+Helius proxy, BSC RPC and on-device alerts/memory.
+
+- **#4 Smart-money overlap (partial):** your watched wallets vs top
+  holders/creator + classified recent buys/sells of the mint. User list is
+  never labelled proven smart money.
+- **#5 LP lock countdown (live):** RugCheck lockers — locked USD/share, next
+  dated unlock + countdown, <7d alert. No-date records labelled, no invented dates.
+- **#8 Launchpad graduation (partial):** evidence-based stage; no curve %
+  invented (Pump.fun API refuses public requests).
+- **#9 Dump replay (partial):** timestamped evidence reconstruction, explicitly
+  not a point-in-time backtest.
+- **#10 AI Analyst (partial, rule-based):** answers only from receipt-linked
+  evidence lines; not an LLM, missing evidence said plainly.
+- **#12 Lead-time scoreboard (partial):** on-device alerts judged vs later
+  scans; false alarms kept, unresolved never counted as wins.
+- Upgrades: #2 RugCheck insider graph, #6 true holder-count snapshot delta,
+  #1/#3/#7/#11 runners on their detail screens. Token scans include lock,
+  insider, launchpad and holder panels; alerts carry mint subject.
+
 ## Phase 3 additions (23 Dec 2026 — detection partials, real data only)
 
 - **Fresh-wallet cluster check (#3, partial):** every token scan owner-resolves a
@@ -228,6 +253,7 @@ node scripts/test-v15.mjs # 23 unit tests: BSC validation/wei, churn, reputation
 node scripts/test-phase2.mjs # 26 unit tests: classification, creator candidates, coordination
 node scripts/test-phase3.mjs # 23 unit tests: fresh cluster, bundle heuristic, liquidity panel
 node scripts/test-roadmap.mjs # 17 checks: 12 tappable modules, honest statuses
+node scripts/test-modules.mjs # 17 checks: Phase 4 module logic
 node scripts/verify.mjs   # BONK / POPCAT / WIF mints, wallet RPC shapes, CoinGecko 30
 ```
 
