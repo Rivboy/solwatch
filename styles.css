@@ -209,7 +209,10 @@ footer{max-width:1180px;margin:0 auto;padding:0 18px 34px;color:var(--faint);fon
   .roadmap-detail-head h3{font-size:21px}
 }
 
-.module-runner{margin-top:14px;border-top:1px solid var(--border,#223);padding-top:12px;display:grid;gap:8px}
+/* minmax(0,1fr): a plain grid track sizes to content min-width, which
+   let wide module output (compare table) overflow phone screens. */
+.module-runner{margin-top:14px;border-top:1px solid var(--border,#223);padding-top:12px;display:grid;grid-template-columns:minmax(0,1fr);gap:8px}
+.module-runner>*{min-width:0}
 .module-runner input{width:100%;padding:10px;border-radius:8px}
 
 /* ===== Phase 5: insider graph, holder snapshots, replay price ===== */
@@ -257,9 +260,16 @@ footer{max-width:1180px;margin:0 auto;padding:0 18px 34px;color:var(--faint);fon
  font-size:14.5px;line-height:1.55}
 .live-status strong{color:var(--text)}
 .analyst-chips{display:flex;gap:8px;flex-wrap:wrap}
-.compare-table td{vertical-align:top}
-.compare-table td:first-child{min-width:170px}
+/* Fixed layout: auto layout let the evidence column claim most of the
+   width and pushed the second token off-screen on phones. */
+.compare-table{table-layout:fixed}
+.compare-table th:first-child,.compare-table td:first-child{width:44%}
+.compare-table th,.compare-table td{vertical-align:top;overflow-wrap:anywhere}
+/* The global mobile rule hides every table's 3rd column; for compare
+   that column is token B itself, so it must stay visible. */
+.compare-table th:nth-child(3),.compare-table td:nth-child(3){display:table-cell}
 @media(max-width:640px){
   .live-controls .btn{flex:1 1 100%}
-  .compare-table td:first-child{min-width:120px}
+  .compare-table{font-size:13px}
+  .compare-table th,.compare-table td{padding:8px 7px}
 }
