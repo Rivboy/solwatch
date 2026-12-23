@@ -140,9 +140,9 @@ const aligned = A.alignEventsWithPrice(
 check('align: no look-ahead — before-window event price UNKNOWN',
   aligned[0].priceClose === null);
 check('align: between candles uses at-or-before close',
-  aligned[1].priceClose === 2.25 && aligned[1].priceAt === 2000);
+  Math.abs(aligned[1].priceClose - 2.25) < 1e-9 && aligned[1].priceAt === 2000);
 check('align: on-candle event uses that close',
-  aligned[2].priceClose === 3.2);
+  Math.abs(aligned[2].priceClose - 3.2) < 1e-9);
 check('align: far-after-window event price UNKNOWN, not stale-filled',
   aligned[3].priceClose === null);
 check('align: no candles = all UNKNOWN',

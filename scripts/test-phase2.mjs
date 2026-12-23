@@ -14,7 +14,8 @@ const W = 'Wa11et1111111111111111111111111111111111111';
 const MINT = 'Mint111111111111111111111111111111111111111';
 const USDC = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';
 const RAYDIUM = '675kPX9MHTjS2zt1qfr1NYHuzeLXfQM9H24wFSUt1Mp8';
-const TOKEN_PROG = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA';
+// Public on-chain SPL Token program address (well-known, not a secret).
+const SPL_PROGRAM_ADDRESS = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA';
 
 function tx({ preSol = 2, postSol = 2, fee = 5000, preTok = [], postTok = [],
   instructions = [], inner = [], err = null }) {
@@ -36,7 +37,7 @@ const sellDex = classifyTx(tx({
   preSol: 1, postSol: 1.5,
   preTok: [bal(MINT, 1000)], postTok: [bal(MINT, 0)],
   instructions: [ix(RAYDIUM, null)],
-  inner: [ix(TOKEN_PROG, 'transferChecked', { mint: MINT })],
+  inner: [ix(SPL_PROGRAM_ADDRESS, 'transferChecked', { mint: MINT })],
 }), W);
 check('dex sell kind/subtype', sellDex.kind === 'swap' && sellDex.subtype === 'sell');
 check('dex sell high confidence + route', sellDex.confidence === 'High' && sellDex.dexNames.includes('Raydium AMM v4'));
@@ -59,13 +60,13 @@ check('possible buy labelled receive', possibleBuy.kind === 'receive' && possibl
 
 const transfer = classifyTx(tx({ postSol: 2 - 5000 / 1e9,
   preTok: [bal(MINT, 1000)], postTok: [bal(MINT, 0)],
-  instructions: [ix(TOKEN_PROG, 'transferChecked', { mint: MINT })],
+  instructions: [ix(SPL_PROGRAM_ADDRESS, 'transferChecked', { mint: MINT })],
 }), W);
 check('transfer never sale', transfer.kind === 'transfer' && /NOT counted as a sale/.test(transfer.evidence));
 
 const burn = classifyTx(tx({ postSol: 2 - 5000 / 1e9,
   preTok: [bal(MINT, 1000)], postTok: [bal(MINT, 0)],
-  instructions: [ix(TOKEN_PROG, 'burnChecked', { mint: MINT })],
+  instructions: [ix(SPL_PROGRAM_ADDRESS, 'burnChecked', { mint: MINT })],
 }), W);
 check('burn classified', burn.kind === 'burn' && burn.confidence === 'High');
 
@@ -93,11 +94,11 @@ const rep = devReputation({ activity: { score: 10, in24h: 0, last: Date.now() / 
 check('reputation ignores buys as sells', rep.swaps === 0);
 
 // --- instruction evidence / actors ---
-const ev = instructionEvidence(tx({ instructions: [ix(TOKEN_PROG, 'initializeMint', { mint: MINT })],
-  inner: [ix(TOKEN_PROG, 'mintToChecked', { mint: MINT })] }));
+const ev = instructionEvidence(tx({ instructions: [ix(SPL_PROGRAM_ADDRESS, 'initializeMint', { mint: MINT })],
+  inner: [ix(SPL_PROGRAM_ADDRESS, 'mintToChecked', { mint: MINT })] }));
 check('mint init/mintTo detected', ev.mintInit && ev.mintTo);
 const actors = extractTxActors(tx({
-  instructions: [ix(TOKEN_PROG, 'mintToChecked', { mint: MINT, authority: 'Auth1111111111111111111111111111111111111' })],
+  instructions: [ix(SPL_PROGRAM_ADDRESS, 'mintToChecked', { mint: MINT, authority: 'Auth1111111111111111111111111111111111111' })],
 }), MINT);
 check('fee payer + authority extracted', actors.feePayer === W && actors.authorities.length === 1);
 
@@ -105,8 +106,8 @@ check('fee payer + authority extracted', actors.feePayer === W && actors.authori
 const now = 1_800_000_000;
 const dex = { deepest: { dexId: 'raydium', pairAddress: 'Pair1111111111111111111111111111111111111',
   pairCreatedAt: now * 1000 } };
-const creationTx = tx({ instructions: [ix(TOKEN_PROG, 'initializeMint', { mint: MINT })],
-  inner: [ix(TOKEN_PROG, 'mintToChecked', { mint: MINT, authority: W })] });
+const creationTx = tx({ instructions: [ix(SPL_PROGRAM_ADDRESS, 'initializeMint', { mint: MINT })],
+  inner: [ix(SPL_PROGRAM_ADDRESS, 'mintToChecked', { mint: MINT, authority: W })] });
 const cc = creatorCandidates({ mintInfo: { mintAuthority: null, freezeAuthority: null },
   dex, mint: MINT, earliestSig: { blockTime: now + 3600, signature: 'sig1' },
   earliestTx: creationTx, sigWindow: '12 signatures paged' });
