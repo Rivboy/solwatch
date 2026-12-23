@@ -3331,10 +3331,10 @@ const LiveWatch = {
    chat via a single-use 6-digit code from the bot. It claims nothing
    until /watch/health says configured AND the bot username is set here.
    Live Watch above stays the while-open mode; this is the closed-app mode. */
-// Set after Divine creates the bot with BotFather (username without @,
-// e.g. 'SolwatchAlertsBot'). Empty = honest "bot setup pending" state:
-// steps shown disabled, nothing can register, no messages are sent.
-const TELEGRAM_BOT_USERNAME = '';
+// Divine's bot, created with BotFather 23 Dec 2026 (username without @).
+// Empty would mean honest "bot setup pending" state; the panel still
+// claims nothing until /watch/health reports configured.
+const TELEGRAM_BOT_USERNAME = 'Solwatch_alert_bot';
 const WATCH_API_BASE = 'https://solwatch-proxy.divboy542.workers.dev';
 const TELEGRAM_MAX_WALLETS = 10;
 function telegramPanelState({ botUsername, health, healthError } = {}) {
