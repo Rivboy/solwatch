@@ -9,6 +9,10 @@
 key.properties
 .dev.vars
 wrangler.toml
+# proxy/wrangler.toml is committed on purpose: Worker name, cron trigger
+# and KV binding only — no secrets (those live in Cloudflare secrets).
+# Cloudflare Git deploys need it in the repo for cron + KV to exist.
+!proxy/wrangler.toml
 proxy/.dev.vars
 
 # Dependencies / build output

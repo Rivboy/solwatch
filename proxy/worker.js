@@ -1,6 +1,10 @@
-// SOLWATCH — Helius + Meko key proxy (Cloudflare Worker)
-// Keys live only in HELIUS_API_KEY / MEKO_API_KEY encrypted secrets.
-// See PROXY.md for design rules.
+// SOLWATCH — Helius + Meko key proxy and Phase 8 Telegram alerts backend
+// (Cloudflare Worker). Keys live only in encrypted secrets:
+// HELIUS_API_KEY / MEKO_API_KEY / TELEGRAM_BOT_TOKEN /
+// TELEGRAM_WEBHOOK_SECRET. See PROXY.md for design rules and go-live steps.
+import { createAlertsBackend } from "./alerts.mjs";
+
+const alertsBackend = createAlertsBackend();
 
 const ALLOWED_METHODS = new Set([
   "getHealth",
@@ -61,7 +65,7 @@ const DEFAULT_ORIGINS = ["https://solwatch.pages.dev"];
 function corsHeaders(origin, allowed) {
   return allowed.includes(origin) ? {
     "Access-Control-Allow-Origin": origin,
-    "Access-Control-Allow-Methods": "POST, OPTIONS",
+    "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
     "Access-Control-Allow-Headers": "Content-Type",
     "Vary": "Origin",
   } : {};
@@ -81,7 +85,7 @@ async function mekoCall(env, payload) {
     method: "POST", headers,
     body: JSON.stringify({ jsonrpc: "2.0", id: 0, method: "initialize",
       params: { protocolVersion: "2025-03-26", capabilities: {},
-        clientInfo: { name: "solwatch-proxy", version: "1.8" } } }),
+        clientInfo: { name: "solwatch-proxy", version: "2.2" } } }),
   });
   const session = init.headers.get("Mcp-Session-Id");
   if (session) headers["Mcp-Session-Id"] = session;
@@ -105,15 +109,42 @@ export default {
       .split(",").map((s) => s.trim()).filter(Boolean)];
     const origin = request.headers.get("Origin") || "";
     const cors = corsHeaders(origin, allowedOrigins);
+    const pathname = new URL(request.url).pathname;
+    // Telegram webhook: server-to-server, no Origin header. Auth is the
+    // X-Telegram-Bot-Api-Secret-Token header checked in alerts.mjs
+    // against TELEGRAM_WEBHOOK_SECRET (set it — see PROXY.md).
+    if (pathname === "/telegram/webhook") {
+      if (request.method !== "POST") return jsonError(405, "POST only");
+      return alertsBackend.handleWebhook(request, env);
+    }
     if (request.method === "OPTIONS") {
       return allowedOrigins.includes(origin)
         ? new Response(null, { status: 204, headers: cors })
         : jsonError(403, "Origin not allowed");
     }
+    const ip = request.headers.get("CF-Connecting-IP") || "unknown";
+    // Phase 8 app-facing watch API: same origin allowlist + per-IP rate
+    // limit as the RPC proxy. Health is the only GET route.
+    if (pathname === "/watch/health") {
+      if (request.method !== "GET") return jsonError(405, "GET only");
+      if (!allowedOrigins.includes(origin)) return jsonError(403, "Origin not allowed");
+      if (rateLimited(ip)) return jsonError(429, "Rate limited — slow down");
+      return new Response(JSON.stringify(alertsBackend.health(env)), {
+        status: 200,
+        headers: { "Content-Type": "application/json",
+          "Cache-Control": "no-store", ...cors },
+      });
+    }
+    if (pathname === "/watch/register" || pathname === "/watch/status" ||
+        pathname === "/watch/unregister") {
+      if (request.method !== "POST") return jsonError(405, "POST only");
+      if (!allowedOrigins.includes(origin)) return jsonError(403, "Origin not allowed");
+      if (rateLimited(ip)) return jsonError(429, "Rate limited — slow down");
+      return alertsBackend.handleWatchApi(request, env, pathname, cors);
+    }
     if (request.method !== "POST") return jsonError(405, "POST only");
     if (!allowedOrigins.includes(origin)) return jsonError(403, "Origin not allowed");
 
-    const ip = request.headers.get("CF-Connecting-IP") || "unknown";
     if (rateLimited(ip)) return jsonError(429, "Rate limited — slow down");
 
     const bodyText = await request.text();
@@ -161,5 +192,23 @@ export default {
       status: upstream.status,
       headers: { "Content-Type": "application/json", "Cache-Control": "no-store", ...cors },
     });
+  },
+
+  // Phase 8 cron poll (wrangler.toml [triggers], every 2 minutes).
+  // Polling, not webhooks: latency is "about every 2 minutes", and the
+  // app/docs must never claim instant alerts. Failures log generically —
+  // never chat ids, wallet labels, message text, or tokens.
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(
+      alertsBackend.runPollCycle(env)
+        .then((summary) => {
+          if (summary && summary.skipped) {
+            console.log("SOLWATCH backend poll skipped: not configured");
+          }
+        })
+        .catch(() => {
+          console.error("SOLWATCH backend poll failed");
+        })
+    );
   },
 };

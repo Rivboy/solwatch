@@ -165,7 +165,7 @@
     <div class="view-head"><h2>Watchlist</h2><p>Pinned tokens and wallets, one tap to re-scan.</p></div>
   <!-- LIVE WATCH (Phase 6) -->
   <section class="panel" id="liveWatchPanel">
-    <div class="panel-head"><h2>📡 Live Watch</h2><span class="tag">v2.1 · while app open</span></div>
+    <div class="panel-head"><h2>📡 Live Watch</h2><span class="tag">while app open</span></div>
     <p class="hint"><strong>Live while this app stays open — not a 24/7 server.</strong>
     While on, SOLWATCH sequentially re-checks your watchlist wallets for new
     swap-like sells, transfers out, liquidity-ish removals and dormant-wallet
@@ -185,6 +185,17 @@
       <button type="button" class="btn ghost" id="liveWatchNow">Run one check now</button>
     </div>
     <div class="live-status" id="liveWatchStatus">Live Watch status loading…</div>
+  </section>
+  <!-- 24/7 TELEGRAM ALERTS (Phase 8 backend) -->
+  <section class="panel" id="telegramAlertsPanel">
+    <div class="panel-head"><h2>📨 24/7 Telegram alerts</h2><span class="tag">v2.2 · checks about every 2 min</span></div>
+    <p class="hint">Different from Live Watch above: Live Watch only runs while this app stays open.
+    The backend keeps checking your registered wallets <strong>about every 2 minutes</strong> and messages
+    you on Telegram even when the app is closed — once the bot and server are configured and verified.
+    Until the status below says configured, nothing is registered and no messages are sent.
+    Alerts are evidence summaries (swap-like sell, transfer out — never called a sale, liquidity-ish
+    removal, dormant revival), not financial advice.</p>
+    <div id="telegramAlertsBody"><div class="empty">Checking backend status…</div></div>
   </section>
   <!-- WATCHLIST -->
   <section class="panel" id="watchPanel">
@@ -265,7 +276,7 @@
 </main>
 
 <footer>
-  <p>SOLWATCH v2.1 Phase 7 dev history + launchpad truth — all 12 modules run live (3 live, 9 partial) · Live Watch re-checks your watchlist while this app stays open (not a 24/7 server) · Live data: Solana mainnet-beta via Helius proxy (public RPC fallback) · BSC public RPC · DexScreener · CoinGecko · RugCheck · GeckoTerminal pools/OHLCV · Helius DAS launch history via proxy.
+  <p>SOLWATCH v2.2 Phase 8 backend alerts — all 12 modules run live (3 live, 9 partial) · Live Watch re-checks your watchlist while this app stays open · 24/7 Telegram backend checks registered wallets about every 2 minutes once bot/KV setup is verified (panel shows configured or not, honestly) · Live data: Solana mainnet-beta via Helius proxy (public RPC fallback) · BSC public RPC · DexScreener · CoinGecko · RugCheck · GeckoTerminal pools/OHLCV · Helius DAS launch history via proxy.
   12-module roadmap (dev reputation, bundle detection, cross-chain watch, dump replay…) — see ROADMAP.md.</p>
 </footer>
   </div>

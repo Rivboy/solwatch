@@ -45,22 +45,27 @@ Browser (PWA) ──POST /api/helius {jsonrpc, method, params}──▶ Cloudfla
 
 ## Files
 
-- `worker.js` — the Worker (code only, not deployed)
-- `wrangler.toml.example` — config template; copy to `wrangler.toml`
-  (gitignored) and fill in account/route. Secrets never go in this file.
+- `worker.js` — the Worker entry: RPC allowlist proxy, `/meko` route,
+  Phase 8 watch API + Telegram webhook routing, cron `scheduled()`.
+  Deployed as `solwatch-proxy` (solwatch-proxy.divboy542.workers.dev)
+  via Cloudflare Git builds from this repo folder.
+- `alerts.mjs` — Phase 8 backend logic (pairing, registration, cron
+  poll, classification duplicate, Telegram sending), dependency-injected
+  for tests (`scripts/test-phase8.mjs`, mocked KV/Helius/Telegram).
+- `wrangler.toml` — committed Worker config: name, cron trigger, KV
+  binding. **No secrets in this file** (secrets live in Cloudflare
+  encrypted secrets); `.gitignore` has an explicit exception for it
+  because Cloudflare Git deploys need it in the repo for cron + KV.
+- `wrangler.toml.example` — same shape, for reference.
 
-## Deploy (when approved — no signup/deploy done yet)
+## Deploy
 
-```bash
-npm i -g wrangler          # or npx wrangler
-wrangler login             # Divine's Cloudflare account, free, no card
-cp wrangler.toml.example wrangler.toml
-wrangler secret put HELIUS_API_KEY   # paste key at prompt, never in chat/repo
-wrangler deploy
-```
-
-Then set the app's Helius RPC URL to `https://<domain>/api/helius` and keep
-public-RPC fallback labelled in UI.
+Pushing to `main` triggers Cloudflare Workers Builds for this Worker
+(root directory `proxy/`). Secrets are set once in the dashboard
+(Workers → solwatch-proxy → Settings → Variables and Secrets) or via
+`wrangler secret put <NAME>` — pasted by Divine, never in chat/repo:
+`HELIUS_API_KEY` (live), `MEKO_API_KEY` (set; upstream datapack stuck),
+`TELEGRAM_BOT_TOKEN` + `TELEGRAM_WEBHOOK_SECRET` (Phase 8, pending).
 
 ## Credit budget sanity
 
@@ -97,3 +102,129 @@ the app caches them 5 minutes and only runs them when module #1 is
 opened/run. If the Worker is not yet redeployed with these methods,
 the app labels DAS unavailable and runs its bounded
 parsed-transaction mint-creation fallback instead.
+
+## Phase 8 backend Telegram alerts (v2.2, built — not live until go-live below)
+
+Polling backend, not Helius webhooks. A Cron Trigger
+(`[triggers] crons = ["*/2 * * * *"]` in wrangler.toml) runs
+`scheduled()` → `alerts.mjs runPollCycle()` about every 2 minutes.
+Latency wording everywhere is **"checks about every 2 minutes"** —
+never "instant", never "real-time".
+
+### Routes
+
+| Route | Auth | Purpose |
+|---|---|---|
+| `POST /telegram/webhook` | `X-Telegram-Bot-Api-Secret-Token` vs `TELEGRAM_WEBHOOK_SECRET` when set (set it) | Bot updates: `/start` + `/pair` issue pairing codes, `/status`, `/stop`. Private chats only for codes. |
+| `GET /watch/health` | Origin allowlist + rate limit | `{configured, kv, telegram, helius, checkIntervalSeconds, maxWalletsPerChat}` — booleans only, no secret values. |
+| `POST /watch/register` | Origin + rate limit + fresh pairing code | `{code, wallets:[{address,label}]}` max 10, addresses validated as 32-byte base58, latest signature baselined per wallet. Returns masked chat + count. |
+| `POST /watch/status` | Origin + rate limit + fresh pairing code | Registration summary with truncated addresses. Chat id alone can never enumerate. |
+| `POST /watch/unregister` | Origin + rate limit + fresh pairing code | Deletes the chat's registration. |
+
+Watch API errors are `{ok:false,error}` JSON; missing token/KV/Helius
+returns `503 {ok:false,error:"backend not configured"}` (health still
+answers 200 with `configured:false` so the app panel can say so).
+Bodies are capped (16 KB watch API, 64 KB webhook).
+
+### KV layout (`SOLWATCH_KV` binding)
+
+- `pair:<sha256(code)>` → `{chatId, createdAt, expiresAt}`, 15-min TTL.
+  Codes are 6 digits, single-use (claimed = read + delete immediately).
+  Hashing means a KV listing/backup does not directly reveal usable
+  codes; with a 10^6 code space that is defence-in-depth, not secrecy —
+  the real protections are expiry, single-use, and the per-IP rate
+  limit on the watch API.
+- `watch:<chatId>` → `{wallets:[{address,label}], labels, seen:
+  {address:{sig,ts,lastActivityTs}}, seenEvents:[dedupe keys, capped
+  300], createdAt, updatedAt, lastCheckedAt}`.
+- `watch:index` → array of registered chat ids, so cron cycles need no
+  KV list call in steady state (list quota is small); a missing index
+  is rebuilt once from a `watch:` prefix list.
+
+Caps: 10 wallets per chat, 100 registered chats (capacity guard for
+Helius credits; existing chats can always re-register).
+
+### Poll cycle
+
+Sequential per chat/wallet. Same wallet watched by several chats is
+polled once per cycle (signature + parsed-tx caches). Per wallet:
+`getSignaturesForAddress` limit 8 → new signatures vs stored last-seen
+→ parsed `getTransaction` only for new ones, max 4 classified per
+wallet (extras marked seen and counted in a summary message), global
+caps of 20 classifications and 44 Helius RPC subrequests per cycle
+(Workers Free allows 50 subrequests/invocation; wallets beyond budget
+are deferred untouched to the next cycle, never silently dropped).
+First sight of a wallet baselines silently. Classification is a
+minimal, tested duplicate of app.js `classifyTx` (browser bundle has
+no module system to share it) — keep the honesty rules in sync:
+swap-like sell only with token-out + asset-in evidence, transfer-out
+explicitly "not a confirmed sale", liquidity-ish removal, revival
+after >30 days vs stored last-activity. Alerts dedupe by
+`wallet|signature|kind` in `seenEvents`; if Telegram sending fails,
+seen-state for alerting wallets is not advanced, so the next cycle
+retries (at-least-once: a crash between send and KV write can repeat
+one alert). Max 3 Telegram messages per chat per cycle (first two +
+summary), paced ~1.1s apart (Telegram guidance is ~1 msg/s per chat).
+KV writes happen only when seen-state changes. Logs are generic counts
+only — never chat ids, labels, message text, or tokens.
+
+Known poll-window limit: a wallet bursting more than 8 signatures
+between checks can roll older unseen transactions out of the window;
+the classify-cap extras inside the window are counted and summarised,
+but transactions beyond the 8-signature window are not claimed checked.
+
+### Free-tier budget (checked 23 Dec 2026, assumptions labelled)
+
+- **Cloudflare Workers Free** (secondary sources checked against
+  Cloudflare docs Dec 2026): 100k requests/day, 10 ms CPU/invocation
+  (waiting on fetch/KV does not count), 50 subrequests/invocation,
+  5 cron triggers/account. Cron at 2-min intervals = 720
+  invocations/day — fine. CPU is the watch item: JSON parsing of
+  parsed transactions is capped by the classify limits above.
+- **Workers KV Free:** 100k reads/day, **1k writes/day**, 1k
+  deletes/day, 1k lists/day, 1 GB. Design writes only on seen-state
+  change; a wallet that transacts every cycle still writes ~720/day
+  for its chat record, so a few hyperactive wallets could approach
+  the write cap — monitor after go-live. Reads: ~720 × (1 index +
+  1 per chat)/day, far under cap at this scale.
+- **Helius credits — verify on the dashboard after go-live.** Helius
+  docs conflict at time of writing: the credits page lists
+  `getSignaturesForAddress`/`getTransaction` at 1 credit, an llms.txt
+  table lists archival calls at 10. Math for 10 unique wallets polled
+  every 2 minutes: 7,200 signature calls/day ≈ 216k/month at
+  1 credit (fine on 1M free) but ≈ 2.16M/month at 10 credits (over
+  free). Classify calls add only when wallets actually move.
+  **Assumption to verify:** actual per-method credit weight on
+  Divine's account; if it is 10, reduce registered wallets or slow
+  the cron before claiming sustainable 24/7.
+- **Telegram Bot API:** free; guidance ~1 msg/s per chat, ~30/s bulk.
+  Our cap (3/chat/cycle, paced) is far inside it.
+
+### Go-live checklist (in order — 24/7 is claimed only after step 8)
+
+1. ✅ Done 23 Dec 2026: KV namespace `solwatch-kv` created (free).
+2. ✅ Done 23 Dec 2026: real namespace id substituted in
+   `proxy/wrangler.toml` (template with placeholder kept in
+   `proxy/wrangler.toml.example`).
+3. Divine creates the bot: Telegram → @BotFather → `/newbot` → name +
+   username ending in `bot`. BotFather replies with the token —
+   Divine keeps it private, never pastes it in chat.
+4. Divine pastes secrets in Cloudflare (Workers → solwatch-proxy →
+   Settings → Variables and Secrets): `TELEGRAM_BOT_TOKEN` = BotFather
+   token; `TELEGRAM_WEBHOOK_SECRET` = a long random string he invents
+   (letters/digits/`_-`, 1–256 chars).
+5. Set `TELEGRAM_BOT_USERNAME` in app.js to the bot username (no @).
+6. Push (app + proxy files). Verify `GET /watch/health` from the app
+   origin returns `configured:true` and the panel enables.
+7. Set the webhook (token in the URL path, secret in the JSON body —
+   run it himself / via a tool that does not log the URL):
+   `POST https://api.telegram.org/bot<TOKEN>/setWebhook` with
+   `{"url":"https://solwatch-proxy.divboy542.workers.dev/telegram/webhook","secret_token":"<TELEGRAM_WEBHOOK_SECRET>","allowed_updates":["message"]}`.
+   Then `getWebhookInfo` should show the URL with no last error.
+8. End-to-end test: message the bot `/start` → enter the code in
+   SOLWATCH Watchlist → register a test wallet → confirm registration
+   reply → wait for / trigger a wallet move (or temporarily register a
+   busy public wallet) → Telegram evidence alert received with Solscan
+   link. Also test `/status`, `/stop`, and that an old transaction did
+   not alert. Only then update docs/panel wording to claim 24/7 live,
+   and check Helius credit burn on the dashboard over the first day.
