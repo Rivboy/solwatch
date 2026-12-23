@@ -132,6 +132,52 @@ Shipped now, on real public data only:
   buy-vs-sell/fee-only, creator candidates, coordinated clusters) +
   `node scripts/test-v15.mjs` (23 checks).
 
+## Phase 6 additions (23 Dec 2026 — live watch, v2.0)
+
+Still **3 live, 9 partial, 0 planned** — Live Watch is a core feature on top
+of the 12 modules, not a relabel:
+
+- **Live Watch (Watchlist + Alerts tabs):** a toggle (60s / **120s default** /
+  5min) that, **while the app stays open**, sequentially re-checks watchlist
+  wallets for new signatures — classified with the same evidence rules, so
+  swap-like sells, transfers out (never called sales), liquidity-ish removals
+  and dormant-wallet revivals alert with Solscan evidence — and re-scores
+  watchlist tokens, alerting on crossing into High/Critical or a 15+ point
+  jump. Events **dedupe by transaction signature** (persisted), the first
+  check of each wallet only **baselines** existing activity so old
+  transactions never alert, cycles are sequential with small gaps
+  (rate-limit aware, max 4 new tx classified per wallet per cycle), scan
+  errors are shown and retried next cycle, hidden tabs **pause** cycles, and
+  browser Notifications fire only if permission was granted from the toggle
+  tap (never prompted on load; max 3 notifications per cycle, all alerts in
+  the feed). Countdown + last-check time are always shown. **Honest limit:
+  this is not a 24/7 server** — closing the tab stops it; server webhooks /
+  Telegram push remain future work (Telegram needs Divine's bot).
+- **Analyst deepening (#10, still rule-based, not an LLM):** "compare
+  <mintA> vs <mintB>" (or the compare box) scans both and shows side-by-side
+  factor rows with UNKNOWN never filled; "what changed?" diffs holder
+  snapshots plus risk/liquidity/holder/insider deltas vs your last full scan
+  (honest baseline if none); "who are the insiders / biggest holders?"
+  answers from RugCheck top holders + the insider graph. Quick-question chips
+  included. Unknown questions get an honest list of what it can answer.
+- **Shareable risk report card:** every token scan can download a 1080×1600
+  PNG card (canvas-rendered: token, observed-risk score/category/confidence,
+  liquidity, concentration, holders, insiders, lock status, authorities, top
+  risk factors with evidence, date, disclaimer) plus a copy-text version.
+  Real scan numbers only — missing fields read **UNKNOWN**. Evidence summary,
+  not financial advice; a transfer is not a sale.
+- **Common-funder check (#3):** for fresh top holders, a bounded
+  earliest-transaction lookup (max 4 owners, 1 tx fetch each, sequential, 1h
+  cache) finds a funder candidate — SOL transfer source (strongest), account
+  creator, or fee payer (weakest, labelled) — and groups 2+ fresh holders
+  sharing one, with combined %. Shared funding is a **pattern, not proof** of
+  one operator (exchanges/launchpads/relayers fund many wallets); unreachable
+  funders read UNKNOWN.
+- Housekeeping: service-worker shell cache v9, version label v2.0. Tests:
+  `node scripts/test-phase6.mjs` (46 checks: scheduler decisions, signature
+  dedupe, live events, analyst intent/compare/changed/insiders, report-card
+  UNKNOWN handling, funder grouping). Full suite 187/187 at v2.0.
+
 ## Phase 5 additions (23 Dec 2026 — evidence depth, v1.9)
 
 Still **3 live, 9 partial, 0 planned** — this phase deepens evidence inside
@@ -260,7 +306,9 @@ RPC requests are queued sequentially with exponential backoff on HTTP 429/5xx an
   Protocol-specific decoders (exact pool/LP attribution) are Phase 3.
 - Creator discovery is a candidate attempt (authorities + bounded signature paging), not
   proven attribution; busy/old tokens need Helius indexed history to reach creation.
-- Alerts are in-app/on-device; Telegram push needs Divine's bot + server (not built).
+- Alerts are in-app/on-device. Phase 6 Live Watch re-checks the watchlist only
+  while the app stays open (hidden tab pauses cycles) — it is not a 24/7 server;
+  Telegram push needs Divine's bot + server (not built).
 - Holder-churn snapshots and the alert scoreboard are on-device only; Meko shared
   memory is wired via proxy but its datapack provisioning is stuck (see above), so
   nothing is claimed shared across devices yet.
@@ -280,8 +328,10 @@ RPC requests are queued sequentially with exponential backoff on HTTP 429/5xx an
 3. **Detection engine:** protocol-specific decoders (Raydium, Pump.fun, Jupiter routes),
    confirmed-sell detection with % of holdings, coordinated-selling windows, liquidity
    withdrawal detection, calibrated risk weights.
-4. **Live monitoring:** Helius webhooks/streaming, event queue with dedupe + reconciliation,
-   Telegram bot alerts with user thresholds, browser push.
+4. **Live monitoring:** Phase 6 shipped while-open Live Watch (sequential
+   re-checks, signature dedupe, browser notifications with permission).
+   Next: Helius webhooks/streaming + server event queue for true 24/7,
+   Telegram bot alerts with user thresholds.
 5. **Reports & backtesting:** shareable read-only report links, PDF export, historical
    investigation replay with no look-ahead bias, precision/recall/lead-time measurement.
 6. **Production:** auth, rate limiting, audit logs, monitoring, deployment hardening.
@@ -307,6 +357,7 @@ node scripts/test-roadmap.mjs # 17 checks: 12 tappable modules, honest statuses
 node scripts/test-modules.mjs # 17 checks: Phase 4 module logic
 node scripts/test-meko.mjs # 9 checks: Meko proxy tool-call/result parsing
 node scripts/test-phase5.mjs # 26 checks: insider graph, holder snapshots, OHLCV align
+node scripts/test-phase6.mjs # 46 checks: live watch, analyst compare/changed, report card, funder
 node scripts/verify.mjs   # BONK / POPCAT / WIF mints, wallet RPC shapes, CoinGecko 30
 ```
 
@@ -333,6 +384,7 @@ solwatch/
 ├── scripts/test-modules.mjs # Phase 4 module logic tests
 ├── scripts/test-meko.mjs # Meko proxy parsing tests
 ├── scripts/test-phase5.mjs # Phase 5 graph/snapshot/OHLCV tests
+├── scripts/test-phase6.mjs # Phase 6 live-watch/analyst/report-card/funder tests
 ├── ROADMAP.md          # all 12 approved modules, phased honestly
 ├── README.md
 └── SUBMISSION.md
@@ -348,4 +400,4 @@ shared-memory agents, 12-module roadmap). Desktop gets a sidebar, mobile a
 bottom tab bar with an alerts badge; clicking a tab shows only that
 interface. Cross-links (watchlist re-scan, exposure scan, top-holding
 investigation) jump to the correct tab. PWA manifest/service worker/install
-prompt unchanged (shell cache at v8 as of v1.9).
+prompt unchanged (shell cache at v9 as of v2.0).

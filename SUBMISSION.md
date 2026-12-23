@@ -68,12 +68,33 @@ graph discovery, Telegram alerts and historical backtesting.
   (baseline first, entered/left/share diffs), dump-replay price context from
   GeckoTerminal hourly candles aligned with no look-ahead
 
+## v2.0 (23 Dec 2026 — Live Watch, analyst deepening, report card)
+- **Live Watch:** toggle in Watchlist (60s/120s/5min) sequentially re-checks
+  watchlist wallets + tokens **while the app stays open** — new swap-like
+  sells, transfers out (never called sales), liquidity-ish removals and
+  dormant-wallet revivals alert with Solscan evidence, deduped by transaction
+  signature; token risk crossing into High/Critical or jumping 15+ also
+  alerts. First check baselines old activity, hidden tabs pause, errors are
+  shown and retried, browser notifications only with permission granted from
+  the toggle tap. **Honest limit: not a 24/7 server** — closing the tab stops
+  it; server webhooks/Telegram remain future work.
+- Analyst (rule-based, not an LLM) now answers compare A vs B (side-by-side,
+  UNKNOWN never filled), what changed (snapshot diff + deltas vs last scan),
+  and insiders/biggest holders; unknown questions get a capability list.
+- Shareable PNG risk report card + copy-text from every token scan (real
+  numbers only, UNKNOWN for missing fields, not-financial-advice disclaimer).
+- Bounded common-funder check for fresh top holders (max 4 owners, 1
+  earliest-tx fetch each): shared funder candidate grouped with combined % —
+  pattern, not proof of one operator.
+- Module statuses unchanged: **3 live, 9 partial, 0 planned**. Tests 187/187.
+
 ## Honest limitations
 - Public RPC rate-limits largest-holder calls from some IPs → labelled unavailability,
   reduced confidence (Helius in Phase 2 fixes this)
 - Concentration includes pool vaults (upper bound, labelled)
 - Classification is balance-delta evidence, not full DEX instruction decoding yet
-- In-app alerts only; Telegram needs Divine's bot + server (not built)
+- Live Watch alerts only while the app stays open (not a 24/7 server);
+  Telegram needs Divine's bot + server (not built)
 - Holder snapshots/scoreboard are on-device; Meko shared memory is wired via
   proxy but its datapack provisioning was stuck at 23 Dec 2026 12:23 WAT
   (feedback sent) — local-cache only until verified live, never claimed early

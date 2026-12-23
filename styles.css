@@ -245,3 +245,21 @@ footer{max-width:1180px;margin:0 auto;padding:0 18px 34px;color:var(--faint);fon
   .graph-node-addr{font-size:10px}
   .graph-node-sub{font-size:9px}
 }
+
+/* ===== Phase 6: Live Watch, analyst chips, compare table ===== */
+.live-controls{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:14px 0}
+.live-controls label{color:var(--muted);font-size:14px}
+.live-controls select{background:var(--bg);border:1px solid var(--line);border-radius:12px;
+ color:var(--text);padding:10px 12px;font:inherit}
+.live-controls select:focus{outline:2px solid var(--purple);border-color:transparent}
+.live-status{border:1px solid var(--line);border-left:4px solid var(--green);
+ border-radius:12px;padding:12px 14px;background:var(--bg2);color:var(--muted);
+ font-size:14.5px;line-height:1.55}
+.live-status strong{color:var(--text)}
+.analyst-chips{display:flex;gap:8px;flex-wrap:wrap}
+.compare-table td{vertical-align:top}
+.compare-table td:first-child{min-width:170px}
+@media(max-width:640px){
+  .live-controls .btn{flex:1 1 100%}
+  .compare-table td:first-child{min-width:120px}
+}

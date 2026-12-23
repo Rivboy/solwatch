@@ -163,6 +163,29 @@
 
   <section class="view" id="view-watchlist" data-view="watchlist" hidden>
     <div class="view-head"><h2>Watchlist</h2><p>Pinned tokens and wallets, one tap to re-scan.</p></div>
+  <!-- LIVE WATCH (Phase 6) -->
+  <section class="panel" id="liveWatchPanel">
+    <div class="panel-head"><h2>📡 Live Watch</h2><span class="tag">v2.0 · while app open</span></div>
+    <p class="hint"><strong>Live while this app stays open — not a 24/7 server.</strong>
+    While on, SOLWATCH sequentially re-checks your watchlist wallets for new
+    swap-like sells, transfers out, liquidity-ish removals and dormant-wallet
+    revivals, and re-scores watchlist tokens for risk jumps. Events dedupe by
+    transaction signature, so the same move never alerts twice. The first check
+    of each wallet only baselines its existing activity — old transactions do
+    not alert. Closing the tab stops it; a hidden tab pauses cycles. Browser
+    notifications fire only if you grant permission when you tap the toggle.</p>
+    <div class="live-controls">
+      <button type="button" class="btn primary" id="liveWatchToggle" aria-pressed="false">▶ Turn Live Watch on</button>
+      <label for="liveWatchInterval">Check every</label>
+      <select id="liveWatchInterval">
+        <option value="60000">60 seconds</option>
+        <option value="120000" selected>120 seconds</option>
+        <option value="300000">5 minutes</option>
+      </select>
+      <button type="button" class="btn ghost" id="liveWatchNow">Run one check now</button>
+    </div>
+    <div class="live-status" id="liveWatchStatus">Live Watch status loading…</div>
+  </section>
   <!-- WATCHLIST -->
   <section class="panel" id="watchPanel">
     <div class="panel-head"><h2>📌 Watchlist</h2><span class="tag">saved on this device</span></div>
@@ -172,6 +195,13 @@
 
   <section class="view" id="view-alerts" data-view="alerts" hidden>
     <div class="view-head"><h2>Alerts & memory</h2><p>Warnings from real findings, shared-memory agents, and where SOLWATCH is going.</p></div>
+  <section class="panel" id="liveWatchAlertsPanel">
+    <div class="panel-head"><h2>📡 Live Watch</h2><span class="tag">while app open — not 24/7</span></div>
+    <div class="live-status" id="liveWatchStatusAlerts">Live Watch status loading…</div>
+    <div class="actions">
+      <button type="button" class="btn ghost" data-view-link="watchlist">Open Live Watch controls →</button>
+    </div>
+  </section>
   <section class="panel" id="coordinatedPanel">
     <div class="panel-head"><h2>🕸 Coordinated activity check</h2><span class="tag">Phase 2</span></div>
     <p class="hint">Same-hour sell/transfer overlap across watchlist wallets you scanned recently,
@@ -235,7 +265,7 @@
 </main>
 
 <footer>
-  <p>SOLWATCH v1.9 Phase 5 evidence depth — all 12 modules run live (3 live, 9 partial) · Live data: Solana mainnet-beta via Helius proxy (public RPC fallback) · BSC public RPC · DexScreener · CoinGecko · RugCheck · GeckoTerminal OHLCV.
+  <p>SOLWATCH v2.0 Phase 6 live watch — all 12 modules run live (3 live, 9 partial) · Live Watch re-checks your watchlist while this app stays open (not a 24/7 server) · Live data: Solana mainnet-beta via Helius proxy (public RPC fallback) · BSC public RPC · DexScreener · CoinGecko · RugCheck · GeckoTerminal OHLCV.
   12-module roadmap (dev reputation, bundle detection, cross-chain watch, dump replay…) — see ROADMAP.md.</p>
 </footer>
   </div>
