@@ -56,12 +56,29 @@ graph discovery, Telegram alerts and historical backtesting.
 - Dev-reputation heuristic panel (observed behaviour, explicitly not launch history)
 - ROADMAP.md: all 12 approved sophisticated modules phased with data sources/feasibility
 
+## v1.8–v1.9 (23 Dec 2026 — all 12 modules run live; evidence depth)
+- All 12 roadmap modules run live on their detail screens: **3 live, 9 partial,
+  0 planned** — partial limits stated in-app, no dead clicks
+- LP lock countdown (RugCheck lockers, no invented unlock dates), smart-money
+  overlap vs your own watchlist (never labelled proven), launchpad graduation
+  stage (no invented curve %), rule-based receipts analyst (not an LLM),
+  on-device alert lead-time scoreboard (false alarms kept)
+- v1.9: tappable insider graph (holders/creator/candidates + parsed insider
+  networks; unrecognised shape = UNKNOWN), true top-holder snapshot churn
+  (baseline first, entered/left/share diffs), dump-replay price context from
+  GeckoTerminal hourly candles aligned with no look-ahead
+
 ## Honest limitations
 - Public RPC rate-limits largest-holder calls from some IPs → labelled unavailability,
   reduced confidence (Helius in Phase 2 fixes this)
 - Concentration includes pool vaults (upper bound, labelled)
 - Classification is balance-delta evidence, not full DEX instruction decoding yet
-- In-app alerts only in v1; Telegram needs bot + server (Phase 4)
+- In-app alerts only; Telegram needs Divine's bot + server (not built)
+- Holder snapshots/scoreboard are on-device; Meko shared memory is wired via
+  proxy but its datapack provisioning was stuck at 23 Dec 2026 12:23 WAT
+  (feedback sent) — local-cache only until verified live, never claimed early
+- Insider-network edges depend on RugCheck's undocumented shape (UNKNOWN if
+  unrecognised); replay prices cover last 48 hourly candles, older = UNKNOWN
 
 ## Demo script (<3 min — primary cut)
 Record on phone, portrait, real live data. Voiceover throughout + music, verify audio before sending.
@@ -92,7 +109,9 @@ Record on phone, portrait, real live data. Voiceover throughout + music, verify 
 - [ ] Live demo URL (Cloudflare Pages — see HOSTING.md; repo on GitHub for judges)
 - [ ] Helius proxy deployed (proxy/PROXY.md) or public-RPC fallback labelled in demo
 - [ ] Demo video <3 min (script above), voiceover + music verified
-- [ ] ContextCon: HackerEarth registration + Meko account/datapack, wire MemoryStore to Meko via server proxy
+- [x] ContextCon: HackerEarth registration done (solo); Meko account + proxy wiring done
+- [ ] Meko datapack provisioning (stuck 23 Dec 2026, feedback sent) → fresh key into
+  Cloudflare secret → verify datapack_list/memory_add/memory_search before claiming Meko live
 - [ ] Screenshots: token report, wallet classification, agents panel, market board
 - [ ] Final go-ahead from Divine before submitting anywhere
 

@@ -1,0 +1,31 @@
+# Secrets — never commit
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.keystore
+*.jks
+key.properties
+.dev.vars
+wrangler.toml
+proxy/.dev.vars
+
+# Dependencies / build output
+node_modules/
+dist/
+build/
+.wrangler/
+.vercel/
+.netlify/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+
+# Local scratch
+*.log
+tmp/
