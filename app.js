@@ -1,5 +1,5 @@
 'use strict';
-/* SOLWATCH v1.8 (Phase 4 — all 12 modules run live) — Solana developer & insider early-warning intelligence.
+/* SOLWATCH v1.9 (Phase 5 evidence depth; Phase 4 made all 12 modules run live) — Solana developer & insider early-warning intelligence.
    Live data only: Solana mainnet-beta public RPC, BSC public RPC,
    DexScreener, CoinGecko. Phase 2 adds: creator/dev discovery attempt
    (candidate evidence, never proven identity), instruction-aware tx
@@ -1176,6 +1176,9 @@ async function scanToken(rawMint) {
     const price = dex && dex.deepest.priceUsd ? Number(dex.deepest.priceUsd) : null;
     const liq = dex && dex.deepest.liquidity ? dex.deepest.liquidity.usd : null;
     const conc = risk.factors.find((f) => f.name === 'Holder concentration');
+    const insiderGraph = buildInsiderGraph({ mint, symbol, rc,
+      creatorCandidates: creator.candidates });
+    const holderSnapshot = HolderSnapshots.record(mint, rc);
 
     // Alerts from real findings
     if (mintInfo.mintAuthority) Alerts.push('warning', `${symbol}: mint authority not revoked`,
@@ -1237,11 +1240,16 @@ async function scanToken(rawMint) {
       lockStatus: lock.lockStatus, nextUnlock: lock.nextUnlock ? lock.nextUnlock.unlockDate : null,
       insiderPct: insider.available ? insider.insiderPct : undefined,
       launchpadStage: launchpad.stage,
-      creatorCandidates: creator.candidates.map((c) => ({ address: c.address, confidence: c.confidence, roles: c.roles })) });
+      creatorCandidates: creator.candidates.map((c) => ({ address: c.address, confidence: c.confidence, roles: c.roles })),
+      holderSnapshotAt: holderSnapshot.curr ? holderSnapshot.curr.at : null,
+      holderChurn: { entered: holderSnapshot.diff.entered.length,
+        exited: holderSnapshot.diff.exited.length,
+        changed: holderSnapshot.diff.changed.length,
+        baseline: holderSnapshot.diff.baseline } });
     Watchlist.add('token', mint, symbol);
     $('#statScans').textContent = MemoryStore.scanCount();
 
-    lastTokenReport = { mint, name, symbol, supplyUi, decimals, mintInfo, risk, dex, holders, churn, creator, liquidity, bundle, freshCluster, rugcheck: rc, lock, insider, launchpad, scannedAt: new Date().toISOString() };
+    lastTokenReport = { mint, name, symbol, supplyUi, decimals, mintInfo, risk, dex, holders, churn, creator, liquidity, bundle, freshCluster, rugcheck: rc, lock, insider, insiderGraph, holderSnapshot, launchpad, scannedAt: new Date().toISOString() };
 
     box.innerHTML = `
       <div class="report-head">
@@ -1268,12 +1276,14 @@ async function scanToken(rawMint) {
       ${liquidityHtml(liquidity)}
       <h3>LP lock countdown <span class="muted">(roadmap #5 — RugCheck lockers)</span></h3>
       <p class="hint">${esc(lock.verdict)} <a href="${esc(rugcheckUrl(mint))}" target="_blank" rel="noopener">RugCheck receipt ↗</a></p>
-      <h3>Insider / bundle graph <span class="muted">(roadmap #2 upgrade — RugCheck)</span></h3>
+      <h3>Insider graph <span class="muted">(roadmap #2, Phase 5 — RugCheck holders/creator/candidates, tap a node)</span></h3>
       <p class="hint">${esc(insider.verdict)}</p>
+      ${insiderGraphHtml(insiderGraph, 'scan')}
       <h3>Launchpad graduation <span class="muted">(roadmap #8)</span></h3>
       <p class="hint"><strong>${esc(launchpad.stage)}.</strong> ${esc(launchpad.verdict)}</p>
       <h3>Holders <span class="muted">(roadmap #6 snapshot)</span></h3>
       <p class="hint">${rc && rc.totalHolders ? rc.totalHolders.toLocaleString() + ' holders (RugCheck). ' : 'Holder count unavailable. '}${esc(holderChurnDelta(prev && prev.totalHolders !== undefined ? { totalHolders: prev.totalHolders, at: prev.at } : null, rc && rc.totalHolders ? { totalHolders: rc.totalHolders, at: Date.now() } : null).verdict)}</p>
+      ${holderSnapshotHtml(holderSnapshot)}
       ${freshClusterHtml(freshCluster)}
       ${bundleHtml(bundle)}
       ${creatorHtml(creator)}
@@ -1305,6 +1315,7 @@ async function scanToken(rawMint) {
         <button class="btn ghost" id="copyToken">Copy summary</button>
       </div>`;
     $('#exportToken').addEventListener('click', () => downloadJson('solwatch-' + symbol + '-report.json', lastTokenReport));
+    bindInsiderGraph(box, 'scan', symbol);
     box.querySelectorAll('[data-creator-watch]').forEach((b) =>
       b.addEventListener('click', () => {
         $('#walletInput').value = b.dataset.creatorWatch;
@@ -1991,6 +2002,451 @@ function holderChurnDelta(prev, current) {
     verdict: `Holders ${prev.totalHolders.toLocaleString()} → ${current.totalHolders.toLocaleString()} (${delta >= 0 ? '+' : ''}${delta.toLocaleString()} over ${hours < 1 ? Math.round(hours * 60) + ' min' : hours.toFixed(1) + 'h'}). Real snapshot delta, not the activity proxy.` };
 }
 
+
+/* ================= Phase 5 (v1.9): evidence depth ======================
+   Three upgrades, same honesty rules:
+   1. Insider graph — visual node/edge view of data already fetched
+      (RugCheck top holders + insider networks, creator field, creator
+      candidates). Network shape is parsed defensively; an unrecognised
+      shape is labelled UNKNOWN, never guessed. No bundler is named and
+      co-membership is a pattern, not proof of identity or collusion.
+   2. True holder-churn snapshots — per-mint top-holder snapshots kept
+      on-device; entered/exited/changed vs the previous snapshot.
+      "Entered/exited" means the top-holder list, not existence.
+   3. Dump replay price context — GeckoTerminal public OHLCV (no key)
+      for the deepest pool, aligned to evidence events using only
+      candles at-or-before each event (no look-ahead). Unavailable or
+      out-of-window price is UNKNOWN, never invented. Still a
+      reconstruction, not a point-in-time backtest. */
+
+const GRAPH_ADDR_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+function extractNetworkAddresses(entry, depth, out) {
+  if (depth > 4 || out.size >= 60 || entry === null || entry === undefined) return out;
+  if (typeof entry === 'string') {
+    if (GRAPH_ADDR_RE.test(entry.trim())) out.add(entry.trim());
+    return out;
+  }
+  if (Array.isArray(entry)) {
+    entry.forEach((x) => extractNetworkAddresses(x, depth + 1, out));
+    return out;
+  }
+  if (typeof entry === 'object') {
+    const preferred = ['wallets', 'addresses', 'accounts', 'members', 'nodes',
+      'owners', 'holders', 'insiders', 'edges', 'links', 'source', 'target',
+      'from', 'to', 'owner', 'address', 'wallet'];
+    let usedPreferred = false;
+    for (const k of preferred) {
+      if (entry[k] !== undefined) {
+        usedPreferred = true;
+        extractNetworkAddresses(entry[k], depth + 1, out);
+      }
+    }
+    if (!usedPreferred) {
+      for (const [k, v] of Object.entries(entry)) {
+        if (/^(name|label|type|symbol|uri|url)$/i.test(k)) continue;
+        extractNetworkAddresses(v, depth + 1, out);
+      }
+    }
+  }
+  return out;
+}
+/* RugCheck insiderNetworks shape is not documented and is null on many
+   tokens (verified live on BONK, 23 Dec 2026). Parse what is recognisable;
+   anything else is reported, not interpreted. */
+function parseInsiderNetworks(rc) {
+  if (!rc || rc.insiderNetworks === null || rc.insiderNetworks === undefined)
+    return { state: 'none', networks: [] };
+  const raw = rc.insiderNetworks;
+  const entries = Array.isArray(raw) ? raw
+    : (typeof raw === 'object' ? Object.values(raw) : null);
+  if (!entries) return { state: 'unrecognised', networks: [] };
+  if (!entries.length) return { state: 'none', networks: [] };
+  const networks = entries
+    .map((e) => [...extractNetworkAddresses(e, 0, new Set())])
+    .filter((a) => a.length >= 2);
+  return networks.length
+    ? { state: 'parsed', networks }
+    : { state: 'unrecognised', networks: [] };
+}
+function buildInsiderGraph({ mint, symbol, rc, creatorCandidates } = {}) {
+  const nodes = new Map();
+  const edges = [];
+  const addNode = (address, kind, label, pct, insider) => {
+    if (!address || typeof address !== 'string') return null;
+    const existing = nodes.get(address);
+    if (existing) {
+      if (!existing.kinds.includes(kind)) existing.kinds.push(kind);
+      if (pct !== null && pct !== undefined) existing.pct = pct;
+      if (insider) existing.insider = true;
+      return existing;
+    }
+    const node = { id: address, address, kind, kinds: [kind],
+      label: label || short(address),
+      pct: pct === undefined ? null : pct, insider: !!insider };
+    nodes.set(address, node);
+    return node;
+  };
+  addNode(mint, 'token', symbol || 'Token', null, false);
+  const holders = rc && Array.isArray(rc.topHolders) ? rc.topHolders.slice(0, 12) : [];
+  holders.forEach((h) => {
+    const owner = h.owner || h.address;
+    if (!owner || owner === mint) return;
+    addNode(owner, 'holder', short(owner),
+      typeof h.pct === 'number' ? h.pct : null, !!h.insider);
+    edges.push({ from: owner, to: mint, kind: 'holds',
+      label: typeof h.pct === 'number' ? `holds ${h.pct.toFixed(2)}%` : 'top holder' });
+  });
+  if (rc && rc.creator && rc.creator !== mint) {
+    addNode(rc.creator, 'creator', short(rc.creator), null, false);
+    edges.push({ from: rc.creator, to: mint, kind: 'creator',
+      label: 'creator field (RugCheck attribution, not proven identity)' });
+  }
+  (creatorCandidates || []).slice(0, 5).forEach((c) => {
+    if (!c || !c.address || c.address === mint) return;
+    const isNew = !nodes.has(c.address);
+    addNode(c.address, 'candidate', short(c.address), null, false);
+    if (isNew) edges.push({ from: c.address, to: mint, kind: 'candidate',
+      label: `creator candidate (${c.confidence || 'unrated'} confidence, not proof)` });
+  });
+  const parsed = parseInsiderNetworks(rc);
+  let networkEdges = 0;
+  parsed.networks.forEach((addrs) => {
+    const present = addrs.filter((a) => a !== mint).slice(0, 10);
+    present.forEach((a) => {
+      if (nodes.size < 18) addNode(a, 'network', short(a), null, true);
+    });
+    for (let i = 0; i < present.length && networkEdges < 30; i++) {
+      for (let j = i + 1; j < present.length && networkEdges < 30; j++) {
+        if (nodes.has(present[i]) && nodes.has(present[j])) {
+          edges.push({ from: present[i], to: present[j], kind: 'network',
+            label: 'same RugCheck insider network — pattern, not proof of collusion' });
+          networkEdges++;
+        }
+      }
+    }
+  });
+  const nodeList = [...nodes.values()];
+  const insiderCount = nodeList.filter((n) => n.insider).length;
+  const available = nodeList.length > 1;
+  const networkNote = parsed.state === 'parsed'
+    ? `${parsed.networks.length} RugCheck insider network(s) parsed into ${networkEdges} co-membership edge(s).`
+    : parsed.state === 'unrecognised'
+      ? 'RugCheck returned insider-network data in a shape SOLWATCH does not recognise — network edges are UNKNOWN and not guessed; holder/creator nodes still shown.'
+      : 'RugCheck reported no insider networks for this token — absence of a network is not proof of a fair launch.';
+  return { available, mint, symbol: symbol || null, nodes: nodeList, edges,
+    networkState: parsed.state, networkCount: parsed.networks.length,
+    networkEdges, insiderCount,
+    verdict: available
+      ? `${nodeList.length} node(s), ${edges.length} edge(s) from RugCheck top holders, creator field and creator candidates. ${networkNote} Tap any wallet node to watch it or open its Solscan evidence. A graph flag is a pattern — no bundler is named and identity/collusion is not proven.`
+      : 'Insider graph UNKNOWN — RugCheck top-holder/creator data unavailable for this mint, so no graph is drawn rather than an invented one.' };
+}
+function graphLayout(nodes) {
+  const token = nodes.find((n) => n.kind === 'token');
+  const ring = nodes.filter((n) => n !== token);
+  const pos = new Map();
+  if (token) pos.set(token.id, { x: 50, y: 50 });
+  ring.forEach((n, i) => {
+    const angle = (i / Math.max(ring.length, 1)) * Math.PI * 2 - Math.PI / 2;
+    pos.set(n.id, { x: 50 + Math.cos(angle) * 39, y: 50 + Math.sin(angle) * 41 });
+  });
+  return pos;
+}
+const GRAPH_INSTANCES = {};
+function insiderGraphHtml(graph, uid) {
+  if (!graph || !graph.available)
+    return `<div class="empty">${esc(graph ? graph.verdict : 'Insider graph UNKNOWN — no data.')}</div>`;
+  GRAPH_INSTANCES[uid] = graph;
+  const pos = graphLayout(graph.nodes);
+  const lines = graph.edges.map((e) => {
+    const a = pos.get(e.from), b = pos.get(e.to);
+    if (!a || !b) return '';
+    const stroke = e.kind === 'network' ? '#ff5c6c'
+      : e.kind === 'creator' ? '#ffb454'
+      : e.kind === 'candidate' ? '#4da3ff' : '#2a3d5f';
+    const dash = e.kind === 'holds' ? '' : ' stroke-dasharray="2.5 2"';
+    const width = e.kind === 'network' ? 0.55 : 0.35;
+    return `<line x1="${a.x.toFixed(1)}" y1="${a.y.toFixed(1)}" x2="${b.x.toFixed(1)}" y2="${b.y.toFixed(1)}" stroke="${stroke}" stroke-width="${width}"${dash}><title>${esc(e.label)}</title></line>`;
+  }).join('');
+  const buttons = graph.nodes.map((n) => {
+    const p = pos.get(n.id);
+    const cls = 'graph-node kind-' + n.kind + (n.insider ? ' insider' : '');
+    const sub = n.kind === 'token' ? 'token'
+      : n.pct !== null ? n.pct.toFixed(2) + '%'
+      : n.kinds.join(' + ');
+    return `<button type="button" class="${cls}" style="left:${p.x.toFixed(1)}%;top:${p.y.toFixed(1)}%"
+      data-graph-node="${esc(n.address)}" aria-label="${esc(n.kind)} ${esc(n.address)}${n.pct !== null ? ', holds ' + n.pct.toFixed(2) + ' percent' : ''}${n.insider ? ', insider-flagged' : ''}">
+      <span class="graph-node-addr">${esc(n.kind === 'token' ? n.label : short(n.address))}</span>
+      <span class="graph-node-sub">${esc(sub)}${n.insider && n.kind !== 'token' ? ' · insider-flagged' : ''}</span>
+    </button>`;
+  }).join('');
+  return `<div class="insider-graph" id="graph-${esc(uid)}">
+    <div class="graph-stage" role="group" aria-label="Insider graph — tap a wallet node for actions">
+      <svg class="graph-edges" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">${lines}</svg>
+      ${buttons}
+    </div>
+    <div class="graph-legend"><span class="gl holds">— holds</span>
+      <span class="gl creator">- - creator field</span>
+      <span class="gl candidate">- - creator candidate</span>
+      <span class="gl network">- - same insider network</span></div>
+    <div class="graph-detail" id="graph-detail-${esc(uid)}">
+      <span class="hint">Tap a wallet node — watch it in Wallet watch or open its Solscan evidence.</span>
+    </div>
+    <p class="hint">${esc(graph.verdict)}</p>
+  </div>`;
+}
+function bindInsiderGraph(root, uid, symbol) {
+  const wrap = root && root.querySelector('#graph-' + uid);
+  const graph = GRAPH_INSTANCES[uid];
+  if (!wrap || !graph) return;
+  const detail = wrap.querySelector('#graph-detail-' + uid);
+  wrap.querySelectorAll('[data-graph-node]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      wrap.querySelectorAll('.graph-node.selected')
+        .forEach((b) => b.classList.remove('selected'));
+      btn.classList.add('selected');
+      const node = graph.nodes.find((n) => n.address === btn.dataset.graphNode);
+      if (!node || !detail) return;
+      const rel = graph.edges.filter((e) => e.from === node.address || e.to === node.address)
+        .map((e) => e.label);
+      if (node.kind === 'token') {
+        detail.innerHTML = `<strong>${esc(node.label)} token</strong>
+          <span class="addr">${esc(node.address)}</span>
+          <div class="actions"><a class="btn ghost" href="${esc(solscanToken(node.address))}" target="_blank" rel="noopener">Solscan token ↗</a></div>`;
+        return;
+      }
+      detail.innerHTML = `<strong>${esc(node.kinds.join(' + '))}${node.insider ? ' · insider-flagged by RugCheck graph' : ''}</strong>
+        <span class="addr">${esc(node.address)}</span>
+        <span class="hint">${node.pct !== null ? 'Holds ' + node.pct.toFixed(3) + '% of supply (RugCheck top holders). ' : ''}${esc(rel.join(' · '))}. Pattern only — not proven identity or collusion.</span>
+        <div class="actions">
+          <button type="button" class="btn ghost" data-graph-watch="${esc(node.address)}">👁 Watch this wallet</button>
+          <a class="btn ghost" href="${esc(solscanAccount(node.address))}" target="_blank" rel="noopener">Solscan evidence ↗</a>
+        </div>`;
+      const watchBtn = detail.querySelector('[data-graph-watch]');
+      if (watchBtn) watchBtn.addEventListener('click', () => {
+        const addr = watchBtn.dataset.graphWatch;
+        const label = (symbol || 'Token') + ' graph wallet';
+        const wi = document.querySelector('#walletInput');
+        const wl = document.querySelector('#walletLabel');
+        if (wi) wi.value = addr;
+        if (wl) wl.value = label;
+        showView('wallet');
+        scanWallet(addr, label, '');
+      });
+    });
+  });
+}
+function bindWatchButtons(root, symbol) {
+  if (!root) return;
+  root.querySelectorAll('[data-watch-wallet]').forEach((b) => {
+    if (b.dataset.watchBound) return;
+    b.dataset.watchBound = '1';
+    b.addEventListener('click', () => {
+      const label = (symbol || 'Token') + ' ' + (b.dataset.watchLabel || 'holder');
+      const wi = document.querySelector('#walletInput');
+      const wl = document.querySelector('#walletLabel');
+      if (wi) wi.value = b.dataset.watchWallet;
+      if (wl) wl.value = label;
+      showView('wallet');
+      scanWallet(b.dataset.watchWallet, label, '');
+    });
+  });
+}
+
+/* ---- #6 true holder-churn snapshots (on-device) ---- */
+function holderSnapshotFromRc(rc, atMs) {
+  if (!rc || !Array.isArray(rc.topHolders) || !rc.topHolders.length) return null;
+  const byOwner = new Map();
+  rc.topHolders.forEach((h) => {
+    const owner = h.owner || h.address;
+    if (!owner || typeof h.pct !== 'number' || !isFinite(h.pct)) return;
+    const prev = byOwner.get(owner);
+    byOwner.set(owner, { owner, pct: (prev ? prev.pct : 0) + h.pct,
+      insider: !!(prev && prev.insider) || !!h.insider });
+  });
+  const holders = [...byOwner.values()].sort((a, b) => b.pct - a.pct).slice(0, 20);
+  if (!holders.length) return null;
+  return { at: atMs || Date.now(),
+    totalHolders: typeof rc.totalHolders === 'number' ? rc.totalHolders : null,
+    holders };
+}
+function diffHolderSnapshots(prev, curr) {
+  if (!curr) return { available: false, baseline: false, entered: [], exited: [],
+    changed: [], verdict: 'Holder snapshot unavailable — RugCheck top-holder data missing, so churn is UNKNOWN, not estimated.' };
+  if (!prev) return { available: false, baseline: true, entered: [], exited: [],
+    changed: [], verdict: `Baseline top-holder snapshot saved (${curr.holders.length} holder(s)${curr.totalHolders !== null ? ', ' + curr.totalHolders.toLocaleString() + ' total holders' : ''}). True churn needs a later scan of this mint — re-scan later and entered/exited/share changes will be computed against this baseline.` };
+  const prevMap = new Map(prev.holders.map((h) => [h.owner, h]));
+  const currMap = new Map(curr.holders.map((h) => [h.owner, h]));
+  const entered = curr.holders.filter((h) => !prevMap.has(h.owner));
+  const exited = prev.holders.filter((h) => !currMap.has(h.owner));
+  const changed = curr.holders
+    .filter((h) => prevMap.has(h.owner))
+    .map((h) => ({ owner: h.owner, from: prevMap.get(h.owner).pct, to: h.pct,
+      delta: h.pct - prevMap.get(h.owner).pct, insider: h.insider }))
+    .filter((c) => Math.abs(c.delta) > 0.001)
+    .sort((a, b) => Math.abs(b.delta) - Math.abs(a.delta));
+  const unchanged = curr.holders.length - entered.length - changed.length;
+  const hours = Math.max((curr.at - prev.at) / 3600000, 0);
+  const span = hours < 1 ? Math.max(Math.round(hours * 60), 1) + ' min'
+    : hours < 48 ? hours.toFixed(1) + 'h' : (hours / 24).toFixed(1) + 'd';
+  return { available: true, baseline: false, entered, exited, changed,
+    unchangedCount: Math.max(unchanged, 0), hours,
+    verdict: `Top-holder list vs snapshot ${span} earlier: ${entered.length} entered, ${exited.length} left the top-${Math.max(prev.holders.length, curr.holders.length)} list, ${changed.length} share change(s) over 0.001pp. "Left the list" can mean still holding below the cutoff — it is not proof of a full exit or a sale.` };
+}
+const HolderSnapshots = {
+  KEY: 'solwatch.holderSnapshots.v1',
+  read() {
+    try {
+      if (typeof localStorage === 'undefined') return {};
+      return JSON.parse(localStorage.getItem(this.KEY)) || {};
+    } catch { return {}; }
+  },
+  write(data) {
+    try {
+      if (typeof localStorage !== 'undefined')
+        localStorage.setItem(this.KEY, JSON.stringify(data));
+    } catch { /* full/blocked — diff still shown for this scan */ }
+  },
+  record(mint, rc, nowMs) {
+    const now = nowMs || Date.now();
+    const curr = holderSnapshotFromRc(rc, now);
+    if (!curr) return { prev: null, curr: null, diff: diffHolderSnapshots(null, null) };
+    const all = this.read();
+    const list = Array.isArray(all[mint]) ? all[mint] : [];
+    const last = list[list.length - 1] || null;
+    if (last && now - last.at < 5 * 60 * 1000) {
+      const prev = list[list.length - 2] || null;
+      return { prev, curr: last, diff: diffHolderSnapshots(prev, last), deduped: true };
+    }
+    list.push(curr);
+    all[mint] = list.slice(-5);
+    const mints = Object.keys(all);
+    if (mints.length > 30) {
+      mints.sort((a, b) => ((all[a][all[a].length - 1] || {}).at || 0) -
+        ((all[b][all[b].length - 1] || {}).at || 0));
+      mints.slice(0, mints.length - 30).forEach((m) => { delete all[m]; });
+    }
+    this.write(all);
+    return { prev: last, curr, diff: diffHolderSnapshots(last, curr) };
+  },
+};
+function holderSnapshotHtml(result) {
+  if (!result || !result.curr)
+    return `<div class="empty">${esc(result && result.diff ? result.diff.verdict : 'Holder snapshot unavailable.')}</div>`;
+  const { prev, curr, diff } = result;
+  const row = (h, note) => `<div class="watch-item"><div>
+      <strong class="mono">${esc(short(h.owner))}</strong>${h.insider ? ' <span class="badge warning">insider-flagged</span>' : ''}<br>
+      <small>${esc(note)}</small></div>
+      <span><button type="button" class="btn ghost" data-watch-wallet="${esc(h.owner)}" data-watch-label="Top holder">👁 Watch</button>
+      <a class="btn ghost" href="${esc(solscanAccount(h.owner))}" target="_blank" rel="noopener">Solscan ↗</a></span></div>`;
+  let body = '';
+  if (diff.available) {
+    body =
+      diff.entered.slice(0, 6).map((h) => row(h,
+        `entered top list · now ${h.pct.toFixed(3)}% of supply`)).join('') +
+      diff.exited.slice(0, 6).map((h) => row(h,
+        `left top list · was ${h.pct.toFixed(3)}% (may still hold below cutoff — not proof of sale)`)).join('') +
+      diff.changed.slice(0, 6).map((c) => row(c,
+        `share ${c.from.toFixed(3)}% → ${c.to.toFixed(3)}% (${c.delta >= 0 ? '+' : ''}${c.delta.toFixed(3)}pp)`)).join('') +
+      (!diff.entered.length && !diff.exited.length && !diff.changed.length
+        ? '<div class="empty">No top-holder changes since the previous snapshot — same list, same shares within 0.001pp.</div>' : '');
+  }
+  return `<div class="holder-snapshots">
+    <p class="hint"><strong>Top-holder snapshots (on-device):</strong>
+    ${prev ? `previous ${esc(fmtDate(prev.at / 1000))} → current ${esc(fmtDate(curr.at / 1000))}` : `baseline saved ${esc(fmtDate(curr.at / 1000))}`}
+    · top ${curr.holders.length} owner(s) tracked${curr.totalHolders !== null ? ' · ' + curr.totalHolders.toLocaleString() + ' total holders (RugCheck)' : ''}.
+    ${esc(diff.verdict)}</p>${body}</div>`;
+}
+
+/* ---- #9 dump replay price context (GeckoTerminal public OHLCV) ---- */
+function parseGeckoOhlcv(json) {
+  const list = json && json.data && json.data.attributes &&
+    Array.isArray(json.data.attributes.ohlcv_list)
+    ? json.data.attributes.ohlcv_list : [];
+  const byAt = new Map();
+  list.forEach((row) => {
+    if (!Array.isArray(row) || row.length < 6) return;
+    const [at, open, high, low, close, volume] = row.map(Number);
+    if (!isFinite(at) || at <= 0 || !isFinite(close) || close <= 0) return;
+    byAt.set(at, { at, open, high, low, close,
+      volume: isFinite(volume) ? volume : null });
+  });
+  return [...byAt.values()].sort((a, b) => a.at - b.at);
+}
+function priceContextFromCandles(candles) {
+  if (!candles || !candles.length) return { available: false,
+    verdict: 'No GeckoTerminal candles returned for this pool — price context UNKNOWN, timeline kept without invented prices.' };
+  const first = candles[0], last = candles[candles.length - 1];
+  const changePct = candles.length > 1 && first.close > 0
+    ? ((last.close - first.close) / first.close) * 100 : null;
+  const high = Math.max(...candles.map((c) => c.high || c.close));
+  const low = Math.min(...candles.map((c) => c.low || c.close));
+  return { available: true, count: candles.length, firstAt: first.at,
+    lastAt: last.at, firstClose: first.close, lastClose: last.close,
+    changePct, high, low,
+    verdict: `${candles.length} hourly GeckoTerminal candle(s) for the deepest pool, ${fmtDate(first.at)} → ${fmtDate(last.at)}: close ${fmtUsd(first.close)} → ${fmtUsd(last.close)}${changePct !== null ? ' (' + fmtPct(changePct) + ')' : ''}, range ${fmtUsd(low)}–${fmtUsd(high)}. Real pool candles, aligned to events with no look-ahead; still a reconstruction, not a point-in-time backtest.` };
+}
+/* Attach the latest candle close at-or-before each event. Events before
+   the candle window (or >maxGap after the last candle) get priceClose
+   null = UNKNOWN. Future candles are never used (no look-ahead). */
+function alignEventsWithPrice(events, candles, maxGapSec) {
+  const gap = maxGapSec || 7200;
+  const sorted = (candles || []).slice().sort((a, b) => a.at - b.at);
+  return (events || []).map((e) => {
+    let best = null;
+    for (const c of sorted) {
+      if (c.at <= e.at) best = c; else break;
+    }
+    const usable = best && (e.at - best.at) <= gap;
+    return { ...e, priceClose: usable ? best.close : null,
+      priceAt: usable ? best.at : null };
+  });
+}
+const geckoCache = new Map();
+async function fetchGeckoOhlcv(poolAddress) {
+  if (!poolAddress) return { available: false, candles: [],
+    reason: 'no deepest pool address from DexScreener' };
+  const hit = geckoCache.get(poolAddress);
+  if (hit && Date.now() - hit.at < 300000) return hit.value;
+  let value;
+  try {
+    const res = await fetch('https://api.geckoterminal.com/api/v2/networks/solana/pools/' +
+      encodeURIComponent(poolAddress) + '/ohlcv/hour?aggregate=1&limit=48&currency=usd',
+      { headers: { Accept: 'application/json' } });
+    if (!res.ok) {
+      value = { available: false, candles: [],
+        reason: 'GeckoTerminal HTTP ' + res.status + (res.status === 429 ? ' (rate-limited)' : '') };
+    } else {
+      const candles = parseGeckoOhlcv(await res.json());
+      value = candles.length
+        ? { available: true, candles, pool: poolAddress }
+        : { available: false, candles: [], reason: 'GeckoTerminal returned no candles for this pool' };
+    }
+  } catch (e) {
+    value = { available: false, candles: [],
+      reason: 'GeckoTerminal unreachable (' + (e && e.message ? e.message : 'network error') + ')' };
+  }
+  geckoCache.set(poolAddress, { at: Date.now(), value });
+  return value;
+}
+function dumpReplayPriceHtml(gecko, dex) {
+  const pool = dex && dex.deepest ? dex.deepest : null;
+  if (!gecko || !gecko.available) {
+    return `<div class="empty">Price context unavailable — ${esc(gecko && gecko.reason ? gecko.reason : 'GeckoTerminal not queried')}.
+      The evidence timeline below is kept as-is; no prices are invented to fill the gap.</div>`;
+  }
+  const ctx = priceContextFromCandles(gecko.candles);
+  return `<div class="replay-price">
+    ${cardsHtml([['Pool close (latest candle)', fmtUsd(ctx.lastClose), '', pool ? pool.dexId + ' deepest pool' : 'deepest pool'],
+      ['Candle window change', ctx.changePct !== null ? fmtPct(ctx.changePct) : '—',
+        ctx.changePct !== null && ctx.changePct < 0 ? 'bad' : 'good', ctx.count + ' hourly candles'],
+      ['Window range', fmtUsd(ctx.low) + ' – ' + fmtUsd(ctx.high), '', 'low – high'],
+      ['Price source', 'GeckoTerminal', '', 'public OHLCV · no key']])}
+    <canvas id="replaySpark" class="replay-spark" aria-hidden="true"></canvas>
+    <p class="hint">${esc(ctx.verdict)}${pool ? ` Pool <span class="mono">${esc(short(pool.pairAddress))}</span>.` : ''}
+    Events outside the candle window show price UNKNOWN.</p>
+  </div>`;
+}
+
 /* ===================== 12 sophisticated modules ===================== */
 /* Every roadmap item is tappable. Live/partial items jump to the working
    feature; planned items open an honest detail screen saying they are not
@@ -2009,12 +2465,12 @@ const ROADMAP_MODULES = [
   },
   {
     id: 'bundle-sniper', number: 2, title: 'Bundle & sniper detection',
-    status: 'partial', statusLabel: 'Partial · burst + insider graph live',
-    phase: 'Phase 3 heuristic live → indexed funding tracing next',
+    status: 'partial', statusLabel: 'Partial · burst heuristic + tappable insider graph live',
+    phase: 'Phase 5 visual insider graph live → indexed funding tracing next',
     summary: 'Same-block, same-funder launch buyers and their hidden share of supply.',
     does: 'Finds wallets that bought in the launch block or first seconds and were funded from one source, then shows their combined supply share as a pattern with transaction evidence.',
-    dataSource: 'Today: earliest mint signatures from Solana public RPC (bounded paging). Full version: Helius parsed transactions around pool creation at slot level, funding-source tracing and holder balances.',
-    liveNow: 'Phase 3 partial: token scans run a launch-burst heuristic over the earliest reachable mint signatures when they cover the launch window — max tx in one slot, tx within 5 slots/10s/60s, failed share. It never names a bundler or claims a bundle share; busy/old tokens whose launch window cannot be reached say so plainly.',
+    dataSource: 'Today: earliest mint signatures from Solana public RPC (bounded paging) plus RugCheck top holders, creator field and insider networks (parsed defensively; unrecognised shape = UNKNOWN edges). Full version: Helius parsed transactions around pool creation at slot level, funding-source tracing and holder balances.',
+    liveNow: 'Token scans and this screen run the launch-burst heuristic (max tx in one slot, tx within 5 slots/10s/60s, failed share) when the window covers launch, and draw a tappable insider graph: token centre, top-holder/creator/candidate nodes with holds/creator/candidate edges, and red co-membership edges where RugCheck insider networks parse. Tap any wallet node to watch it or open Solscan. It never names a bundler or claims a bundle share, identity, or collusion; busy/old tokens and unrecognised network shapes say so plainly.',
     unlocks: 'Full bundle detection needs the Helius proxy/indexed history plus launch-transaction decoding and funding-source tracing. Public RPC paging is too slow and rate-limited for busy launches.',
     action: { view: 'scan', label: 'Open bundle heuristic in Scan →' },
   },
@@ -2053,14 +2509,14 @@ const ROADMAP_MODULES = [
   },
   {
     id: 'holder-churn', number: 6, title: 'Holder churn velocity',
-    status: 'partial', statusLabel: 'Partial · proxy + holder snapshots live',
-    phase: 'v1.5 proxy live → Phase 2 holder snapshots',
+    status: 'partial', statusLabel: 'Partial · true top-holder snapshot churn live',
+    phase: 'Phase 5 on-device snapshots live → server snapshots next',
     summary: 'How fast holder activity is rotating; fast churn plus dev selling can mean an exit is in progress.',
     does: 'Measures holder rotation over time. The full version compares holder snapshots so entries, exits and concentration changes are measured directly.',
-    dataSource: 'Today: recent mint signatures from Solana public RPC and DexScreener buy/sell context. Full version: stored holder snapshots built from Helius data.',
-    liveNow: 'Token scans show an activity-pace proxy — mint transactions per hour, failed share and last activity. It is explicitly not a holder-count change.',
-    unlocks: 'True churn is unlocked by Phase 2 owner-resolved holder snapshots stored over time, so the same holders can be compared between scans.',
-    action: { view: 'scan', label: 'Open live churn proxy in Scan →' },
+    dataSource: 'Today: RugCheck top-holder lists snapshotted on-device per mint (last 5 kept) plus holder-count delta and the mint-signature activity proxy. Full version: server-side snapshots built from Helius data, shared across devices.',
+    liveNow: 'Every token scan and this screen save a top-20 holder snapshot (owner, share %, insider flag, time) on this device. First scan honestly saves a baseline; later scans show who entered/left the top list and share changes with snapshot times, watch buttons and Solscan links. Leaving the top list is not proof of a full exit or sale. The activity-pace proxy still runs, labelled a proxy.',
+    unlocks: 'Server-side snapshot storage (and Meko shared memory once its datapack is provisioned) would make churn history survive device changes and cover holders beyond the RugCheck top list; today snapshots are on-device only.',
+    action: { view: 'scan', label: 'Open holder snapshots in Scan →' },
   },
   {
     id: 'cross-chain-dev-watch', number: 7, title: 'Cross-chain dev watch (Solana + BSC)',
@@ -2086,12 +2542,12 @@ const ROADMAP_MODULES = [
   },
   {
     id: 'dump-replay', number: 9, title: 'Dump replay',
-    status: 'partial', statusLabel: 'Partial · evidence replay live',
-    phase: 'Phase 4 reconstruction live → point-in-time backtest next',
+    status: 'partial', statusLabel: 'Partial · evidence replay + real price context live',
+    phase: 'Phase 5 GeckoTerminal price alignment live → point-in-time backtest next',
     summary: 'Replay a past rug minute by minute as warnings would have fired.',
     does: 'Reconstructs a historical token collapse in timestamp order and shows which SOLWATCH warnings would have fired using only information available at each moment.',
-    dataSource: 'Pool creation, earliest reached mint tx, DexScreener price windows, stored SOLWATCH alerts/scans for the mint, recent mint signatures.',
-    liveNow: 'Runs live on this screen: timestamped evidence timeline for any mint. Labelled reconstruction — not a point-in-time backtest and no claim warnings would have fired at each step.',
+    dataSource: 'Pool creation, earliest reached mint tx, DexScreener price windows, stored SOLWATCH alerts/scans, recent mint signatures, plus GeckoTerminal public hourly OHLCV (no key, last 48 candles) for the deepest pool.',
+    liveNow: 'Runs live on this screen: timestamped evidence timeline with real GeckoTerminal hourly pool candles (sparkline, window change/range) and each event aligned to the latest candle close at-or-before it — no look-ahead. Events outside the 48h candle window show price UNKNOWN; if GeckoTerminal is unavailable/rate-limited the timeline is kept with an honest fallback label. Still a reconstruction, not a point-in-time backtest.',
     unlocks: 'True replay needs indexed history plus point-in-time state reconstruction without look-ahead bias.',
     action: { view: 'alerts', label: 'Open alerts & memory →' },
   },
@@ -2256,7 +2712,9 @@ async function runModuleLive(m) {
         ['Insider-flagged top holders', insider.available ? insider.insiderCount + ' (' + insider.insiderPct.toFixed(2) + '%)' : '—', insider.insiderCount ? 'bad' : 'good', 'RugCheck graph'],
         ['Top-10 share', insider.available ? insider.top10Pct.toFixed(1) + '%' : '—', '', 'RugCheck top holders'],
         ['Graph insiders', insider.graphInsiders === null || insider.graphInsiders === undefined ? '—' : String(insider.graphInsiders), '', 'detected networks: ' + (insider.networkCount ?? '—')]]) +
-        `<p class="hint">${esc(insider.verdict)} <a href="${esc(rugcheckUrl(addr))}" target="_blank" rel="noopener">RugCheck receipt ↗</a></p>`;
+        `<p class="hint">${esc(insider.verdict)} <a href="${esc(rugcheckUrl(addr))}" target="_blank" rel="noopener">RugCheck receipt ↗</a></p>` +
+        insiderGraphHtml(buildInsiderGraph({ mint: addr, symbol, rc }), 'module-bundle');
+      bindInsiderGraph(out, 'module-bundle', symbol);
       return;
     }
     if (m.id === 'fresh-wallet-cluster') {
@@ -2287,10 +2745,16 @@ async function runModuleLive(m) {
       const delta = holderChurnDelta(prev && prev.totalHolders !== undefined
         ? { totalHolders: prev.totalHolders, at: prev.at } : null,
         rc && rc.totalHolders ? { totalHolders: rc.totalHolders, at: Date.now() } : null);
+      const holderSnapshot = HolderSnapshots.record(addr, rc);
       out.innerHTML = cardsHtml([['Holders now', rc && rc.totalHolders ? rc.totalHolders.toLocaleString() : '—', '', 'RugCheck'],
-        ['Snapshot delta', delta.available ? (delta.delta >= 0 ? '+' : '') + delta.delta.toLocaleString() : 'baseline', '', delta.available ? delta.perHour.toFixed(1) + '/h' : 'needs 2nd scan'],
+        ['Holder-count delta', delta.available ? (delta.delta >= 0 ? '+' : '') + delta.delta.toLocaleString() : 'baseline', '', delta.available ? delta.perHour.toFixed(1) + '/h' : 'needs 2nd scan'],
+        ['Top-list entered / left', holderSnapshot.diff.available
+          ? holderSnapshot.diff.entered.length + ' / ' + holderSnapshot.diff.exited.length : 'baseline', '',
+          holderSnapshot.diff.available ? holderSnapshot.diff.changed.length + ' share change(s)' : 'snapshot saved'],
         ['Activity pace', churn.available ? churn.ratePerHour.toFixed(1) + ' tx/h' : '—', '', 'mint signature proxy']]) +
-        `<p class="hint">${esc(delta.verdict)} ${esc(churn.verdict)} Proxy ≠ holder change; snapshot delta is the real churn measure.</p>`;
+        `<p class="hint">${esc(delta.verdict)} ${esc(churn.verdict)} Proxy ≠ holder change; the snapshot diff below is the real top-holder churn measure.</p>` +
+        holderSnapshotHtml(holderSnapshot);
+      bindWatchButtons(out, symbol);
       return;
     }
     if (m.id === 'launchpad-graduation') {
@@ -2306,10 +2770,21 @@ async function runModuleLive(m) {
         rpc('getSignaturesForAddress', [addr, { limit: 10 }]).catch(() => [])]);
       const replay = dumpReplayTimeline({ mint: addr, dex, earliest, sigs,
         alerts: Alerts.read(), scans: MemoryStore.read().scans });
-      out.innerHTML = `<p class="hint">${esc(replay.verdict)}</p>` +
-        replay.events.map((e) => `<div class="alert info"><span class="badge info">${esc(e.kind.toUpperCase())}</span>
+      const gecko = await fetchGeckoOhlcv(dex && dex.deepest ? dex.deepest.pairAddress : null);
+      const events = alignEventsWithPrice(replay.events,
+        gecko.available ? gecko.candles : []);
+      out.innerHTML = dumpReplayPriceHtml(gecko, dex) +
+        `<p class="hint">${esc(replay.verdict)}</p>` +
+        events.map((e) => `<div class="alert info"><span class="badge info">${esc(e.kind.toUpperCase())}</span>
           <strong>${esc(e.title)}</strong><span>${esc(e.detail)}</span><br>
-          <small>${esc(fmtDate(e.at))} · ${esc(timeAgo(e.at))}${e.url ? ` · <a href="${esc(e.url)}" target="_blank" rel="noopener">evidence ↗</a>` : ''}</small></div>`).join('');
+          <small>${esc(fmtDate(e.at))} · ${esc(timeAgo(e.at))} · pool close near event: ${e.priceClose !== null
+            ? fmtUsd(e.priceClose) + ' (hourly candle ' + esc(fmtDate(e.priceAt)) + ', GeckoTerminal)'
+            : 'UNKNOWN (outside candle window)'}${e.url ? ` · <a href="${esc(e.url)}" target="_blank" rel="noopener">evidence ↗</a>` : ''}</small></div>`).join('');
+      if (gecko.available) {
+        const closes = gecko.candles.map((c) => c.close);
+        drawSpark(out.querySelector('#replaySpark'), closes,
+          closes[closes.length - 1] >= closes[0]);
+      }
       return;
     }
     if (m.id === 'ai-analyst') {
@@ -2486,6 +2961,8 @@ if (typeof module !== 'undefined' && module.exports) {
     freshWalletCluster, bundleHeuristic, liquidityAnalysis, FRESH_WALLET_DAYS,
     lpLockAnalysis, insiderAnalysis, launchpadAnalysis, smartMoneyOverlap,
     dumpReplayTimeline, analystEvidence, analystAnswer, alertScoreboard, holderChurnDelta,
+    parseInsiderNetworks, buildInsiderGraph, graphLayout, holderSnapshotFromRc,
+    diffHolderSnapshots, parseGeckoOhlcv, priceContextFromCandles, alignEventsWithPrice,
     ROADMAP_MODULES, mekoToolCall, parseMekoResult };
 }
 

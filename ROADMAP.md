@@ -8,7 +8,9 @@ shown as unavailable — never filled with invented numbers.
 Phases: **v1.5** = shipped on free public data · **Phase 2** = Helius proxy +
 indexed history · **Phase 3** = detection partials · **Phase 4 (23 Dec, v1.8)** =
 all 12 modules run live on their detail screens (RugCheck + DexScreener + RPC +
-on-device memory): 3 live, 9 partial, 0 planned · **Phase 5** = streaming,
+on-device memory): 3 live, 9 partial, 0 planned · **Phase 5 (23 Dec, v1.9)** =
+evidence depth shipped (visual insider graph, true holder snapshots, replay
+price context; statuses unchanged 3/9/0) · **Phase 6** = streaming,
 notifications, public track record, point-in-time backtesting.
 
 ---
@@ -31,11 +33,14 @@ notifications, public track record, point-in-time backtesting.
   tracing, holder balances.
 - **Feasibility:** Feasible with indexed history; public RPC signature paging is too slow/rate-limited
   for launch-block reconstruction on busy tokens. Bundle ≠ proof of insider — label as pattern + evidence.
-- **Phase:** **Phase 3 heuristic shipped (partial)** — launch-burst analysis over the
-  earliest reachable mint signatures when the window covers launch (same-slot /
-  5-slot / 10s / 60s bursts, failed share), labelled heuristic only, no bundler
-  named, no bundle share claimed. Full same-funder bundle reconstruction: after
-  Helius proxy + launch-tx decoding.
+- **Phase:** **Phase 3 heuristic + Phase 5 visual insider graph shipped (partial)** —
+  launch-burst analysis over the earliest reachable mint signatures when the window
+  covers launch (same-slot / 5-slot / 10s / 60s bursts, failed share), plus a
+  tappable node/edge graph (RugCheck top holders/creator + creator candidates,
+  co-membership edges where `insiderNetworks` parse defensively; null/unrecognised
+  shape = UNKNOWN edges, verified null on BONK). Labelled pattern only, no bundler
+  named, no bundle share or collusion claimed. Full same-funder bundle
+  reconstruction: after indexed funding tracing + launch-tx decoding.
 
 ## 3. Fresh-wallet cluster alarm
 - **Idea:** Many brand-new wallets suddenly holding a large combined % of supply =
@@ -74,9 +79,12 @@ notifications, public track record, point-in-time backtesting.
 - **Idea:** Not just who holds, but how fast holders rotate. Fast churn + dev selling = exit in progress.
 - **Data source:** True churn needs holder snapshots over time (Helius + stored snapshots, Phase 2/5).
   Proxy available today: mint-account signature activity rate + DexScreener 24h buys/sells.
-- **Feasibility:** **v1.5 proxy shipped** — recent mint signature rate/span/failure share, labelled
-  an *activity-churn proxy, not a holder-count change*. True holder churn: Phase 2 snapshots.
-- **Phase:** v1.5 proxy → Phase 2 real snapshots.
+- **Feasibility:** **v1.5 proxy + Phase 5 true snapshots shipped** — activity proxy
+  (labelled, not a holder-count change) plus on-device per-mint top-20 holder
+  snapshots (owner/share/insider/time, last 5) with entered/left/share-change
+  diffs; first scan is an honest baseline, leaving the top list ≠ proven exit/sale.
+- **Phase:** v1.5 proxy → **Phase 5 on-device snapshots (partial)** → server/Meko-shared
+  snapshots once the Meko datapack provisions (stuck 23 Dec 2026, feedback sent).
 
 ## 7. Cross-chain dev watch (Solana + BSC)
 - **Idea:** The same dev on Solana and BNB Smart Chain in one profile (some devs are
@@ -106,9 +114,12 @@ notifications, public track record, point-in-time backtesting.
   (no look-ahead bias), stored alert rules replayed over the timeline.
 - **Feasibility:** Needs indexed history + the detection engine first; replaying with
   today's knowledge would be dishonest, so evaluation must use only data available at each timestamp.
-- **Phase:** **Phase 4 evidence replay shipped (partial)** — timestamped timeline
-  (pool creation, earliest tx, price windows, stored alerts/scans). Labelled
-  reconstruction, NOT point-in-time backtest. True replay: Phase 5.
+- **Phase:** **Phase 4 evidence replay + Phase 5 price context shipped (partial)** —
+  timestamped timeline (pool creation, earliest tx, price windows, stored
+  alerts/scans) aligned to real GeckoTerminal hourly OHLCV for the deepest pool
+  (last 48 candles, verified live 23 Dec; at-or-before alignment, no look-ahead,
+  out-of-window price UNKNOWN, honest fallback if unavailable). Labelled
+  reconstruction, NOT point-in-time backtest. True replay: Phase 6.
 
 ## 10. AI Analyst with receipts
 - **Idea:** Ask "why is this coin risky?" — answer only from SOLWATCH's verified evidence,
@@ -161,5 +172,10 @@ notifications, public track record, point-in-time backtesting.
    #4 overlap, #5 lock countdown, #8 graduation stage, #9 evidence replay,
    #10 receipts analyst, #12 on-device scoreboard shipped; #2 insider graph,
    #6 holder snapshots upgraded. Token scans now include RugCheck panels.
-5. **Phase 5:** streaming/webhooks, Telegram/push alerts, derived smart-money
-   PnL, point-in-time replay/backtesting, LLM analyst, public scoreboard.
+5. **Phase 5 (v1.9, 23 Dec):** evidence depth — #2 visual tappable insider graph
+   (defensive network parsing, UNKNOWN where shape unrecognised), #6 true
+   on-device top-holder snapshots with entered/left/share diffs, #9 GeckoTerminal
+   OHLCV price alignment (no look-ahead). Statuses unchanged: 3 live, 9 partial.
+6. **Phase 6:** streaming/webhooks, Telegram/push alerts (needs Divine's bot),
+   derived smart-money PnL, point-in-time replay/backtesting, LLM analyst,
+   public scoreboard, Meko-shared snapshots once its datapack provisions.

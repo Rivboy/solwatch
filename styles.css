@@ -208,3 +208,40 @@ footer{max-width:1180px;margin:0 auto;padding:0 18px 34px;color:var(--faint);fon
   .roadmap-detail{padding:15px}
   .roadmap-detail-head h3{font-size:21px}
 }
+
+.module-runner{margin-top:14px;border-top:1px solid var(--border,#223);padding-top:12px;display:grid;gap:8px}
+.module-runner input{width:100%;padding:10px;border-radius:8px}
+
+/* ===== Phase 5: insider graph, holder snapshots, replay price ===== */
+.insider-graph{margin:12px 0}
+.graph-stage{position:relative;height:340px;border:1px solid var(--line);border-radius:14px;
+ background:radial-gradient(420px 220px at 50% 50%,rgba(20,241,149,.06),transparent 70%),var(--bg2);overflow:hidden}
+.graph-edges{position:absolute;inset:0;width:100%;height:100%}
+.graph-node{position:absolute;transform:translate(-50%,-50%);max-width:118px;padding:5px 8px;
+ border-radius:999px;border:1px solid var(--line);background:rgba(7,11,18,.92);color:var(--text);
+ cursor:pointer;font:inherit;line-height:1.25;text-align:center;z-index:1}
+.graph-node:hover,.graph-node:focus-visible{border-color:var(--blue);outline:none}
+.graph-node.selected{border-color:var(--green);box-shadow:0 0 0 2px rgba(20,241,149,.35)}
+.graph-node-addr{display:block;font-family:var(--mono);font-size:11px;font-weight:700;white-space:nowrap}
+.graph-node-sub{display:block;font-size:10px;color:var(--muted);white-space:nowrap}
+.graph-node.kind-token{border-color:var(--green);background:var(--green-d);padding:10px 14px}
+.graph-node.kind-token .graph-node-addr{font-family:inherit;font-size:14px}
+.graph-node.kind-creator{border-color:var(--amber)}
+.graph-node.kind-candidate{border-color:var(--blue)}
+.graph-node.insider{border-color:var(--red)}
+.graph-node.insider .graph-node-sub{color:#ff8f9a}
+.graph-legend{display:flex;gap:14px;flex-wrap:wrap;margin:8px 2px;font-size:12px;color:var(--muted)}
+.graph-legend .creator{color:var(--amber)} .graph-legend .candidate{color:var(--blue)}
+.graph-legend .network{color:var(--red)}
+.graph-detail{border:1px solid var(--line);border-radius:12px;padding:12px 14px;background:var(--bg2)}
+.graph-detail strong{display:block}
+.graph-detail .addr{display:block;margin:2px 0 6px}
+.holder-snapshots{margin:10px 0}
+.replay-spark{width:100%;height:64px;display:block;background:var(--bg2);
+ border:1px solid var(--line);border-radius:12px;padding:6px}
+@media(max-width:640px){
+  .graph-stage{height:300px}
+  .graph-node{max-width:92px;padding:4px 6px}
+  .graph-node-addr{font-size:10px}
+  .graph-node-sub{font-size:9px}
+}

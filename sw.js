@@ -1,5 +1,5 @@
 /* SOLWATCH service worker — app-shell cache, network-first for live APIs. */
-const CACHE = 'solwatch-shell-v6';
+const CACHE = 'solwatch-shell-v7';
 const SHELL = ['./', './index.html', './styles.css', './app.js',
   './manifest.webmanifest', './offline.html',
   './icons/icon-192.png', './icons/icon-512.png',

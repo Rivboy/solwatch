@@ -61,8 +61,13 @@ persisted on-device, each with an evidence link.
 Watcher, Risk and Memory agents write notes into one shared store after every scan.
 Memory recalls the previous scan of the same address and reports what changed
 (risk delta, concentration move, balance/activity move). Traders can add their own notes.
-Storage is localStorage today behind a `MemoryStore` interface — the marked swap point
-for Meko (`memory_add` / `memory_search` via a server proxy; API keys never in browser code).
+Storage is localStorage behind a `MemoryStore` interface, with Meko write-through
+wiring via the server proxy (`memory_add` / `memory_search`; API keys never in
+browser code). **Meko status, honest:** as of 23 Dec 2026 12:23 WAT the Meko
+datapack provisioning is stuck ("Setting up your default datapack…", manual
+creation failing, feedback sent to Meko), so shared memory is **local-cache
+only** until the datapack is ready and a fresh key verifies live. The app
+labels its memory source accordingly and never claims Meko is live early.
 
 ### Market board — 30 tokens that matter
 BTC, ETH, SOL, BNB, XRP, ADA, DOGE, TRX, LTC, AVAX, LINK, DOT, POL, NEAR, APT, SUI, ARB,
@@ -127,6 +132,43 @@ Shipped now, on real public data only:
   buy-vs-sell/fee-only, creator candidates, coordinated clusters) +
   `node scripts/test-v15.mjs` (23 checks).
 
+## Phase 5 additions (23 Dec 2026 — evidence depth, v1.9)
+
+Still **3 live, 9 partial, 0 planned** — this phase deepens evidence inside
+three partial modules rather than relabelling them:
+
+- **#2 Insider graph (visual, tappable):** token scans and the bundle module
+  now draw a node/edge graph from data already fetched — RugCheck top-12
+  holders (holds % edges, insider-flagged in red), the RugCheck creator field,
+  and creator candidates — plus red co-membership edges where RugCheck
+  `insiderNetworks` parse. That field's shape is undocumented and is `null`
+  on many tokens (verified live on BONK); parsing is defensive and an
+  unrecognised shape is labelled **UNKNOWN edges**, never guessed. Tap any
+  wallet node to watch it in Wallet watch or open Solscan evidence. No
+  bundler is named; a graph flag is a pattern, not proof of identity/collusion.
+  Full same-funder bundle reconstruction still needs indexed funding tracing.
+- **#6 True holder-churn snapshots:** every token scan and holder-churn run
+  saves a per-mint top-20 holder snapshot on-device (owner, share %,
+  insider flag, timestamp; last 5 per mint, max 30 mints). First scan
+  honestly saves a **baseline**; later scans show entered/left top-list
+  holders and share changes (pp) with snapshot times, watch buttons and
+  Solscan links. Leaving the top list can mean still holding below the
+  cutoff — never presented as a full exit or a sale. Snapshots are
+  on-device only; server/Meko-shared snapshots wait on the datapack above.
+- **#9 Dump replay price context:** the replay module fetches GeckoTerminal
+  public hourly OHLCV (no key, last 48 candles) for the deepest DexScreener
+  pool — verified live 23 Dec 2026 (HTTP 200, 48 real BONK candles) — and
+  aligns each evidence event to the latest candle close **at-or-before** it
+  (no look-ahead). Events outside the candle window show price **UNKNOWN**;
+  if GeckoTerminal is unavailable/rate-limited, the timeline is kept with an
+  honest fallback label and no invented prices. Still a reconstruction,
+  not a point-in-time backtest.
+- Housekeeping: service-worker shell cache v7, version label v1.9,
+  `.gitignore` present (secrets/env/keystores/wrangler state excluded).
+  Tests: `node scripts/test-phase5.mjs` (26 checks: graph building incl.
+  null/unrecognised networks, snapshot diff, OHLCV parse/align). Full suite
+  141/141 at v1.9.
+
 ## Phase 4 additions (23 Dec 2026 — all 12 modules run live, v1.8)
 
 Every roadmap module detail screen now **runs live immediately** (editable
@@ -186,6 +228,8 @@ Helius proxy, BSC RPC and on-device alerts/memory.
 | BSC public RPC (bsc-dataseed) | cross-chain BNB balance + outgoing tx count |
 | DexScreener public API | token name/symbol, price, liquidity, pairs, 24h buys/sells, pool age |
 | CoinGecko public API | 30-token market board + sparklines |
+| RugCheck public API | LP lockers, top holders + insider flags/networks, holder count, creator, launchpad |
+| GeckoTerminal public API | deepest-pool hourly OHLCV candles for dump-replay price context (no key) |
 
 RPC requests are queued sequentially with exponential backoff on HTTP 429/5xx and cached
 60s, because the public endpoint rate-limits heavy calls.
@@ -216,8 +260,15 @@ RPC requests are queued sequentially with exponential backoff on HTTP 429/5xx an
   Protocol-specific decoders (exact pool/LP attribution) are Phase 3.
 - Creator discovery is a candidate attempt (authorities + bounded signature paging), not
   proven attribution; busy/old tokens need Helius indexed history to reach creation.
-- Alerts are in-app/on-device in v1; Telegram push needs a bot + server (Phase 4).
-- Historical backtesting needs indexed history (Helius) — Phase 5.
+- Alerts are in-app/on-device; Telegram push needs Divine's bot + server (not built).
+- Holder-churn snapshots and the alert scoreboard are on-device only; Meko shared
+  memory is wired via proxy but its datapack provisioning is stuck (see above), so
+  nothing is claimed shared across devices yet.
+- Insider-graph network edges depend on RugCheck's undocumented `insiderNetworks`
+  shape; unrecognised shapes show UNKNOWN rather than guessed edges.
+- Dump-replay price context covers the last 48 hourly candles of the deepest pool
+  only; older events show price UNKNOWN. Historical point-in-time backtesting
+  still needs indexed history (Helius).
 
 ## Phased roadmap to the full spec
 
@@ -254,6 +305,8 @@ node scripts/test-phase2.mjs # 26 unit tests: classification, creator candidates
 node scripts/test-phase3.mjs # 23 unit tests: fresh cluster, bundle heuristic, liquidity panel
 node scripts/test-roadmap.mjs # 17 checks: 12 tappable modules, honest statuses
 node scripts/test-modules.mjs # 17 checks: Phase 4 module logic
+node scripts/test-meko.mjs # 9 checks: Meko proxy tool-call/result parsing
+node scripts/test-phase5.mjs # 26 checks: insider graph, holder snapshots, OHLCV align
 node scripts/verify.mjs   # BONK / POPCAT / WIF mints, wallet RPC shapes, CoinGecko 30
 ```
 
@@ -277,6 +330,9 @@ solwatch/
 ├── scripts/test-phase2.mjs # Phase 2 pure-logic unit tests
 ├── scripts/test-phase3.mjs # Phase 3 pure-logic unit tests
 ├── scripts/test-roadmap.mjs # roadmap detail/status checks
+├── scripts/test-modules.mjs # Phase 4 module logic tests
+├── scripts/test-meko.mjs # Meko proxy parsing tests
+├── scripts/test-phase5.mjs # Phase 5 graph/snapshot/OHLCV tests
 ├── ROADMAP.md          # all 12 approved modules, phased honestly
 ├── README.md
 └── SUBMISSION.md
@@ -292,4 +348,4 @@ shared-memory agents, 12-module roadmap). Desktop gets a sidebar, mobile a
 bottom tab bar with an alerts badge; clicking a tab shows only that
 interface. Cross-links (watchlist re-scan, exposure scan, top-holding
 investigation) jump to the correct tab. PWA manifest/service worker/install
-prompt unchanged (shell cache bumped to v2).
+prompt unchanged (shell cache at v7 as of v1.9).
