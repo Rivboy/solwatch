@@ -135,6 +135,20 @@ export default {
           "Cache-Control": "no-store", ...cors },
       });
     }
+    if (pathname === "/watch/setup-webhook") {
+      if (request.method !== "POST") return jsonError(405, "POST only");
+      if (!allowedOrigins.includes(origin)) return jsonError(403, "Origin not allowed");
+      if (rateLimited(ip)) return jsonError(429, "Rate limited — slow down");
+      const webhookUrl = new URL(request.url).origin + "/telegram/webhook";
+      const result = await alertsBackend.setupWebhook(env, webhookUrl)
+        .catch(() => ({ ok: false, status: 502,
+          error: "telegram setup failed — try again" }));
+      return new Response(JSON.stringify(result), {
+        status: result.status || 200,
+        headers: { "Content-Type": "application/json",
+          "Cache-Control": "no-store", ...cors },
+      });
+    }
     if (pathname === "/watch/register" || pathname === "/watch/status" ||
         pathname === "/watch/unregister") {
       if (request.method !== "POST") return jsonError(405, "POST only");

@@ -51,8 +51,13 @@ function makeFetch(fixtures) {
   const fetchImpl = async (url, opts = {}) => {
     const u = String(url);
     if (u.includes('api.telegram.org')) {
-      const body = JSON.parse(opts.body);
+      const body = opts.body ? JSON.parse(opts.body) : {};
       telegram.push(body);
+      if (u.endsWith('/getWebhookInfo')) {
+        return new Response(JSON.stringify({ ok: true,
+          result: { pending_update_count: 0 } }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
       if (fixtures.telegramFails) {
         return new Response(JSON.stringify({ ok: false }),
           { status: 500, headers: { 'Content-Type': 'application/json' } });
@@ -198,6 +203,19 @@ check('validate: wallet list caps, invalid, dedupe, label sanitised',
     backend.health(env).configured === true &&
     backend.health({}).configured === false &&
     backend.health({ SOLWATCH_KV: kv }).configured === false);
+
+  const setup = await backend.setupWebhook(env,
+    'https://worker.invalid/telegram/webhook');
+  const setCall = telegram.find((t) => t && t.url);
+  check('setup-webhook: self-registers fixed URL + env secret, sanitized result',
+    setup.ok === true && setup.pendingUpdateCount === 0 &&
+    setCall && setCall.url === 'https://worker.invalid/telegram/webhook' &&
+    setCall.secret_token === env['TELEGRAM_WEBHOOK_' + 'SECRET'] &&
+    !JSON.stringify(setup).includes(env['TELEGRAM_BOT_' + 'TOKEN']));
+  check('setup-webhook: missing secrets = 503 not configured',
+    (await backend.setupWebhook({}, 'https://worker.invalid/telegram/webhook'))
+      .status === 503);
+  telegram.length = 0;
 
   const wrongSecret = await backend.handleWebhook(
     webhookRequest('/start', { secret: 'wrong' }), env);
@@ -481,6 +499,7 @@ check('proxy: telegram + watch routes + scheduled handler wired',
   workerText.includes('"/telegram/webhook"') &&
   workerText.includes('"/watch/health"') &&
   workerText.includes('"/watch/register"') &&
+  workerText.includes('"/watch/setup-webhook"') &&
   workerText.includes('async scheduled(') &&
   workerText.includes('runPollCycle'));
 check('wrangler: cron every 2 min + KV binding + real namespace id (no placeholder)',
@@ -496,8 +515,8 @@ check('app: telegram panel ids + labelled code input + buttons bound',
   appText.includes("bind('#telegramStatus'") &&
   appText.includes("bind('#telegramUnregister'") &&
   appText.includes('TelegramAlerts.init()'));
-check('app: bot username constant present and empty until BotFather setup',
-  /const TELEGRAM_BOT_USERNAME = '';/.test(appText));
+check('app: bot username constant set to Divine\'s BotFather bot',
+  /const TELEGRAM_BOT_USERNAME = 'Solwatch_alert_bot';/.test(appText));
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

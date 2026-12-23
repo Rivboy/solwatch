@@ -163,17 +163,18 @@ cannot register anything before then.
   polled once per cycle; KV is written only when seen-state changes.
 - **App panel:** Watchlist → "24/7 Telegram alerts" with setup steps,
   labelled pairing-code input, register/status/unregister wired to
-  `/watch/*` API routes, and a health check on panel open. Bot username
-  is one config constant (`TELEGRAM_BOT_USERNAME` in app.js), empty
-  until Divine creates the bot — the panel then shows an honest
-  "bot setup pending" state with steps disabled. Live Watch while-open
+  `/watch/*` API routes, and a health check on panel open. Bot:
+  `@Solwatch_alert_bot` (created by Divine via BotFather 23 Dec 2026;
+  username constant in app.js). Until health reports configured the
+  panel shows an honest not-configured state. Live Watch while-open
   mode is unchanged; the panel explains the difference in one line.
 - **Go-live still required (see `proxy/PROXY.md`):** Workers KV
   namespace `solwatch-kv` created 23 Dec 2026 and its id substituted
-  in `proxy/wrangler.toml`; Divine creates the bot via BotFather and
-  pastes `TELEGRAM_BOT_TOKEN`
-  (+ `TELEGRAM_WEBHOOK_SECRET`) into Cloudflare secrets himself, set
-  the Telegram webhook, set `TELEGRAM_BOT_USERNAME`, push, then verify
+  in `proxy/wrangler.toml`; bot `@Solwatch_alert_bot` created 23 Dec
+  2026; Divine pastes `TELEGRAM_BOT_TOKEN`
+  (+ `TELEGRAM_WEBHOOK_SECRET`) into Cloudflare secrets himself, then
+  `POST /watch/setup-webhook` self-registers the webhook from env
+  secrets (token never leaves Cloudflare), then verify
   /start → code → register → Telegram alert received before claiming
   24/7 anywhere.
 - Housekeeping: service-worker shell cache v12, version label v2.2.
