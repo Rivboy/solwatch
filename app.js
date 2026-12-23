@@ -1,6 +1,7 @@
 'use strict';
-/* SOLWATCH v2.1 (Phase 7 dev history + launchpad truth; Phase 6 live
-   watch; Phase 5 evidence depth; Phase 4 made
+/* SOLWATCH v2.2 (Phase 8 backend Telegram alerts — built, goes live only
+   after bot/KV setup verifies; Phase 7 dev history + launchpad truth;
+   Phase 6 live watch; Phase 5 evidence depth; Phase 4 made
    all 12 modules run live) — Solana developer & insider early-warning
    intelligence. Phase 6 adds Live Watch (sequential re-checks while the
    app stays open — explicitly not a 24/7 server), deeper rule-based
@@ -3324,6 +3325,228 @@ const LiveWatch = {
   },
 };
 
+/* ---- Phase 8 (v2.2): 24/7 Telegram backend alerts panel ----
+   Backend = Worker cron polling about every 2 minutes (proxy/alerts.mjs).
+   This panel only pairs this browser's watchlist wallets to a Telegram
+   chat via a single-use 6-digit code from the bot. It claims nothing
+   until /watch/health says configured AND the bot username is set here.
+   Live Watch above stays the while-open mode; this is the closed-app mode. */
+// Set after Divine creates the bot with BotFather (username without @,
+// e.g. 'SolwatchAlertsBot'). Empty = honest "bot setup pending" state:
+// steps shown disabled, nothing can register, no messages are sent.
+const TELEGRAM_BOT_USERNAME = '';
+const WATCH_API_BASE = 'https://solwatch-proxy.divboy542.workers.dev';
+const TELEGRAM_MAX_WALLETS = 10;
+function telegramPanelState({ botUsername, health, healthError } = {}) {
+  if (!botUsername) {
+    return { ready: false, stage: 'bot-pending',
+      headline: 'Bot setup pending — 24/7 Telegram alerts are built but not switched on yet.',
+      detail: 'The backend code is ready; it goes live only after the Telegram bot is created, ' +
+        'its token is stored as a Cloudflare secret, the KV namespace exists, and a test message verifies end to end. ' +
+        'Until then this panel cannot register anything and no Telegram messages are sent.' };
+  }
+  if (healthError) {
+    return { ready: false, stage: 'unreachable',
+      headline: 'Backend unreachable right now.',
+      detail: 'The health check failed (' + healthError + '). Registration is paused rather than guessed; ' +
+        'Live Watch while-open alerts above still work.' };
+  }
+  if (!health) {
+    return { ready: false, stage: 'checking',
+      headline: 'Checking backend status…',
+      detail: 'Asking the server whether Telegram alerts are configured.' };
+  }
+  if (!health.configured) {
+    return { ready: false, stage: 'not-configured',
+      headline: 'Backend not configured yet.',
+      detail: 'The server reports Telegram/KV setup incomplete, so registration is disabled. ' +
+        'Nothing is watched server-side and no messages are sent until this reads configured.' };
+  }
+  return { ready: true, stage: 'ready',
+    headline: 'Backend configured — checks run about every 2 minutes.',
+    detail: 'Pair your Telegram chat with a fresh single-use code from the bot. ' +
+      'Each register/status/unregister action consumes one code; send /start to the bot for a new one.' };
+}
+function watchWalletsPayload(items) {
+  const wallets = (Array.isArray(items) ? items : [])
+    .filter((x) => x && x.kind === 'wallet' && isValidSolanaAddress(x.address))
+    .slice(0, TELEGRAM_MAX_WALLETS)
+    .map((x) => ({ address: x.address, label: x.label || 'Watched wallet' }));
+  const total = (Array.isArray(items) ? items : [])
+    .filter((x) => x && x.kind === 'wallet').length;
+  return { wallets, total, truncated: total > wallets.length };
+}
+function isValidPairCodeInput(code) {
+  return typeof code === 'string' && /^\d{6}$/.test(code.trim());
+}
+const TelegramAlerts = {
+  health: null,
+  healthError: '',
+  busy: false,
+  message: '',
+  messageOk: null,
+  statusResult: null,
+  async api(path, body) {
+    const res = await fetch(WATCH_API_BASE + path, { method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body || {}) });
+    const json = await res.json().catch(() => null);
+    if (!res.ok || !json || json.ok === false) {
+      throw new Error((json && json.error) || ('backend HTTP ' + res.status));
+    }
+    return json;
+  },
+  async refreshHealth() {
+    try {
+      const res = await fetch(WATCH_API_BASE + '/watch/health');
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json) throw new Error('HTTP ' + res.status);
+      this.health = json;
+      this.healthError = '';
+    } catch (e) {
+      this.health = null;
+      this.healthError = e && e.message ? e.message : 'network error';
+    }
+    this.render();
+  },
+  render() {
+    if (typeof document === 'undefined') return;
+    const body = document.querySelector('#telegramAlertsBody');
+    if (!body) return;
+    const state = telegramPanelState({ botUsername: TELEGRAM_BOT_USERNAME,
+      health: this.health, healthError: this.healthError });
+    const payload = watchWalletsPayload(
+      typeof Watchlist !== 'undefined' ? Watchlist.read() : []);
+    const botStep = TELEGRAM_BOT_USERNAME
+      ? `Open <a href="https://t.me/${esc(TELEGRAM_BOT_USERNAME)}" target="_blank" rel="noopener">@${esc(TELEGRAM_BOT_USERNAME)}</a> in Telegram`
+      : 'Open the SOLWATCH alerts bot in Telegram (link appears here once the bot exists)';
+    const disabled = state.ready && !this.busy ? '' : ' disabled';
+    const statusHtml = this.statusResult
+      ? `<div class="live-status"><strong>${this.statusResult.registered
+          ? 'Registered: ' + this.statusResult.walletCount + ' wallet(s) for chat ' + esc(this.statusResult.chat || '')
+          : 'Not registered for chat ' + esc(this.statusResult.chat || '')}</strong>` +
+        (this.statusResult.wallets && this.statusResult.wallets.length
+          ? '<br>' + this.statusResult.wallets.map((w) =>
+              esc(w.label) + ' (' + esc(w.address) + ')').join('<br>')
+          : '') +
+        (this.statusResult.lastCheckedAt
+          ? '<br>Last backend check: ' +
+            esc(new Date(this.statusResult.lastCheckedAt).toLocaleString('en-GB'))
+          : '<br>No backend check recorded yet.') + '</div>'
+      : '';
+    body.innerHTML =
+      `<div class="live-status"><strong>${esc(state.headline)}</strong><br>${esc(state.detail)}</div>` +
+      `<ol class="hint" style="margin:12px 0;padding-left:20px;line-height:1.7">
+        <li>${botStep}.</li>
+        <li>Send <strong>/start</strong> — the bot replies with a 6-digit pairing code (valid 15 minutes, single use).</li>
+        <li>Enter the code here.</li>
+        <li>Register your watched wallets (${payload.wallets.length} wallet(s) from your watchlist` +
+        `${payload.truncated ? ', first ' + TELEGRAM_MAX_WALLETS + ' of ' + payload.total : ''}). ` +
+        `Old transactions baseline silently; only new moves alert, about every 2 minutes.</li>
+      </ol>` +
+      `<div class="live-controls">
+        <label for="telegramPairCode">Pairing code</label>
+        <input id="telegramPairCode" type="text" inputmode="numeric" autocomplete="one-time-code"
+          maxlength="6" placeholder="6-digit code" ${disabled}
+          style="background:var(--bg);border:1px solid var(--line);border-radius:12px;color:var(--text);padding:10px 12px;font:inherit;max-width:160px">
+        <button type="button" class="btn primary" id="telegramRegister"${disabled}>Register watched wallets</button>
+        <button type="button" class="btn ghost" id="telegramStatus"${disabled}>Check status</button>
+        <button type="button" class="btn ghost" id="telegramUnregister"${disabled}>Unregister</button>
+        <button type="button" class="btn ghost" id="telegramHealthRefresh">↻ Re-check backend</button>
+      </div>` +
+      (payload.wallets.length === 0
+        ? '<p class="hint">No wallets on your watchlist yet — scan a dev wallet first, then register it here. ' +
+          'Tokens are not registered server-side in this phase; wallet moves are the alert source.</p>'
+        : '') +
+      (this.message
+        ? `<div class="${this.messageOk ? 'live-status' : 'error'}" role="status">${esc(this.message)}</div>`
+        : '') +
+      statusHtml;
+    const codeInput = document.querySelector('#telegramPairCode');
+    const readCode = () => (codeInput ? codeInput.value.trim() : '');
+    const bind = (selector, handler) => {
+      const el = document.querySelector(selector);
+      if (el) el.addEventListener('click', () => {
+        handler(readCode()).catch(logAsyncError('telegram alerts panel'));
+      });
+    };
+    bind('#telegramRegister', (code) => this.register(code));
+    bind('#telegramStatus', (code) => this.checkStatus(code));
+    bind('#telegramUnregister', (code) => this.unregister(code));
+    const refresh = document.querySelector('#telegramHealthRefresh');
+    if (refresh) refresh.addEventListener('click', () => {
+      this.refreshHealth().catch(logAsyncError('telegram health check'));
+    });
+  },
+  async runAction(action, fn) {
+    if (this.busy) return;
+    this.busy = true;
+    this.message = '';
+    this.messageOk = null;
+    this.render();
+    try {
+      await fn();
+    } catch (e) {
+      this.messageOk = false;
+      this.message = action + ' failed: ' +
+        (e && e.message ? e.message : 'unknown error') +
+        '. Pairing codes are single-use — send /start to the bot for a fresh code and retry.';
+    } finally {
+      this.busy = false;
+      this.render();
+    }
+  },
+  requireCode(code) {
+    if (!isValidPairCodeInput(code)) {
+      throw new Error('enter the 6-digit code from the bot first');
+    }
+    return code.trim();
+  },
+  async register(code) {
+    const payload = watchWalletsPayload(Watchlist.read());
+    if (!payload.wallets.length) {
+      this.messageOk = false;
+      this.message = 'No watchlist wallets to register — scan a dev wallet first.';
+      this.render();
+      return;
+    }
+    await this.runAction('Registration', async () => {
+      const result = await this.api('/watch/register',
+        { code: this.requireCode(code), wallets: payload.wallets });
+      this.statusResult = null;
+      this.messageOk = true;
+      this.message = 'Registered ' + result.walletCount + ' wallet(s) for Telegram chat ' +
+        (result.chat || '') + '. Backend checks run about every 2 minutes' +
+        (result.baselinePending
+          ? '; ' + result.baselinePending + ' wallet(s) baseline on the first check, so old activity will not alert.'
+          : '; existing activity was baselined, so only new moves alert.');
+    });
+  },
+  async checkStatus(code) {
+    await this.runAction('Status check', async () => {
+      this.statusResult = await this.api('/watch/status',
+        { code: this.requireCode(code) });
+      this.messageOk = true;
+      this.message = 'Status loaded. That code is now used up — send /start for a fresh one before the next action.';
+    });
+  },
+  async unregister(code) {
+    await this.runAction('Unregister', async () => {
+      const result = await this.api('/watch/unregister',
+        { code: this.requireCode(code) });
+      this.statusResult = null;
+      this.messageOk = true;
+      this.message = 'Unregistered Telegram chat ' + (result.chat || '') +
+        '. Backend alerts to that chat have stopped.';
+    });
+  },
+  init() {
+    if (typeof document === 'undefined') return;
+    this.render();
+    this.refreshHealth().catch(logAsyncError('telegram health check'));
+  },
+};
+
 /* ---- Analyst runtime (compare / changed / insiders / topic) ---- */
 async function fetchAnalystToken(mint) {
   const [account, dex, rc] = await Promise.all([
@@ -4234,7 +4457,7 @@ const ROADMAP_MODULES = [
     does: 'Ranks watchlist tokens by their last SOLWATCH risk score so the position needing attention is always at the top. Unscanned tokens stay labelled unknown, never assumed safe.',
     dataSource: 'Watchlist tokens and their last on-device SOLWATCH risk scores. Later: scheduled live re-scans and optional user-entered position sizes, without wallet connection.',
     liveNow: 'Live now: scanned watchlist tokens are ranked riskiest-first with one-tap re-scan; unscanned tokens are shown as unknown. Phase 6 Live Watch (Watchlist tab) also re-scores watchlist tokens sequentially while the app stays open and alerts on crossing into High/Critical or a 15+ point jump — while-open only, not a 24/7 server.',
-    unlocks: 'Server-side 24/7 monitoring (webhooks/push when the app is closed) and position-size weighting are not built yet; Live Watch covers the while-open case honestly.',
+    unlocks: 'Phase 8 backend Telegram alerts are built (Worker cron polling about every 2 minutes) and go live only after bot/KV setup verifies end to end — the Watchlist panel shows configured or not, honestly. Position-size weighting is not built yet.',
     action: { view: 'watchlist', label: 'Open Watchlist →' },
   },
   {
@@ -4605,6 +4828,10 @@ function showView(name, opts) {
   if (name === 'market' && typeof marketData !== 'undefined' && marketData.length) {
     renderMarket(($('#marketSearch') || {}).value || '');
   }
+  if (name === 'watchlist' && typeof TelegramAlerts !== 'undefined') {
+    // Health check on panel open: configured/not-configured shown honestly.
+    TelegramAlerts.refreshHealth().catch(logAsyncError('telegram health check'));
+  }
   window.scrollTo({ top: 0 });
 }
 function viewFromHash() {
@@ -4630,6 +4857,7 @@ if (typeof document !== 'undefined') document.addEventListener('DOMContentLoaded
   $('#statScans').textContent = MemoryStore.scanCount();
   renderAlerts(); renderNotes(); MemoryStore.probeMeko().catch(logAsyncError('Meko probe')); renderWatchlist(); renderCoordinated(); renderRoadmapModules();
   LiveWatch.init();
+  TelegramAlerts.init();
   $('#roadmapDetailClose').addEventListener('click', closeRoadmapModule);
   loadMarket().catch(logAsyncError('market load'));
 
@@ -4674,6 +4902,8 @@ if (typeof module !== 'undefined' && module.exports) {
     extractEarlyBuys, earlyBuyerAnalysis, judgeAlertOutcome,
     LAUNCH_HISTORY_LIMIT, EARLY_BUYER_MAX_TOTAL_SIGS,
     EARLY_BUYER_MAX_AGE_DAYS, EARLY_BUYER_PARSED_CAP,
+    telegramPanelState, watchWalletsPayload, isValidPairCodeInput,
+    TELEGRAM_BOT_USERNAME, TELEGRAM_MAX_WALLETS,
     ROADMAP_MODULES, mekoToolCall, parseMekoResult };
 }
 

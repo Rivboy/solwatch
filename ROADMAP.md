@@ -20,9 +20,17 @@ via proxy + DexScreener outcomes, bounded fallback), launchpad truth
 (GeckoTerminal token pools + Pump.fun attempt, curve % only if the pad
 reports it), early-buyer sniper window for young tokens inside strict
 bounds, scoreboard auto-outcomes from Live Watch alert-time price/risk;
-statuses unchanged 3/9/0.
-Remaining: server streaming/webhooks, Telegram, public track record,
-point-in-time backtesting, sell-speed/holder outcomes per launch.
+statuses unchanged 3/9/0 · **Phase 8 (23 Dec, v2.2)** = 24/7 backend
+alerts built: Worker cron polling about every 2 minutes (not webhooks,
+never "instant"), KV last-seen dedupe, same classification evidence
+rules, Telegram pairing-code registration (single-use 6-digit codes,
+max 10 wallets/chat), app panel with honest configured/not-configured
+health. **Built, not yet live** — goes live only after KV namespace +
+bot token secret + webhook + end-to-end test message verify (checklist
+in `proxy/PROXY.md`); statuses unchanged 3/9/0 until then.
+Remaining: server streaming/webhooks if polling scale demands, public
+track record, point-in-time backtesting, sell-speed/holder outcomes
+per launch.
 
 ---
 
@@ -222,7 +230,22 @@ point-in-time backtesting, sell-speed/holder outcomes per launch.
    first-check baselining so old activity never alerts. Plus Analyst
    compare/what-changed/insiders, PNG + text risk report card (UNKNOWN for
    missing fields), and the bounded common-funder check (#3). Statuses
-   unchanged: 3 live, 9 partial. Still ahead: server streaming/webhooks for
-   true 24/7, Telegram/push alerts (needs Divine's bot), derived smart-money
-   PnL, point-in-time replay/backtesting, LLM analyst, public scoreboard,
-   Meko-shared snapshots once its datapack provisions.
+   unchanged: 3 live, 9 partial. Still ahead at that point: server
+   streaming/webhooks for true 24/7, Telegram/push alerts (needs
+   Divine's bot), derived smart-money PnL, point-in-time
+   replay/backtesting, LLM analyst, public scoreboard, Meko-shared
+   snapshots once its datapack provisions.
+7. **Phase 7 (v2.1, 23 Dec):** dev launch history (DAS creator/authority
+   + DexScreener outcomes, bounded fallback), launchpad truth
+   (GeckoTerminal pools, curve % only if Pump.fun reports it),
+   early-buyer sniper window inside strict bounds, scoreboard
+   auto-outcomes. Statuses unchanged: 3 live, 9 partial.
+8. **Phase 8 (v2.2, 23 Dec):** 24/7 backend alerts built — Worker cron
+   polling about every 2 minutes (honest latency, not instant, not
+   webhooks), KV pairing codes + last-seen dedupe, Telegram evidence
+   alerts with transfer≠sale wording, app registration panel with
+   health state. **Not live until** KV namespace id replaces the
+   wrangler placeholder, Divine pastes the bot token (+ webhook
+   secret) into Cloudflare secrets, the webhook is set, and a test
+   alert verifies end to end. Statuses unchanged: 3 live, 9 partial
+   until that verification passes.

@@ -106,13 +106,36 @@ graph discovery, Telegram alerts and historical backtesting.
   (never a win) against later scans.
 - Module statuses unchanged: **3 live, 9 partial, 0 planned**. Tests 240/240.
 
+## v2.2 (23 Dec 2026 — 24/7 backend alerts, built not yet live)
+- **Backend polling alerts:** Cloudflare Worker cron checks registered
+  wallets about every 2 minutes via Helius (signature compare against
+  KV last-seen, parsed-tx classification with the same evidence rules:
+  swap-like sell only with token-out + asset-in, transfer-out never a
+  confirmed sale, liquidity-ish removal, dormant revival >30d) and
+  sends Telegram evidence alerts with Solscan links, max 3 messages per
+  chat per cycle with extras summarised. Latency is stated as about
+  every 2 minutes everywhere — never instant, not webhooks.
+- **Pairing:** bot `/start` issues a single-use 6-digit code (15-min
+  expiry, stored hashed); the app registers up to 10 watchlist wallets
+  and baselines old activity so history never alerts. Status/unregister
+  require a fresh code; `/status` and `/stop` work in the bot.
+- **Honest status:** built and unit-tested with mocked KV/Helius/
+  Telegram (45 checks), but **not live** until the KV namespace exists,
+  Divine pastes the bot token into Cloudflare secrets, the webhook is
+  set, and a test alert verifies end to end. The app panel shows
+  configured/not-configured from a health endpoint and cannot register
+  before then. Module statuses unchanged: **3 live, 9 partial,
+  0 planned**. Tests 285/285.
+
 ## Honest limitations
 - Public RPC rate-limits largest-holder calls from some IPs → labelled unavailability,
   reduced confidence (Helius in Phase 2 fixes this)
 - Concentration includes pool vaults (upper bound, labelled)
 - Classification is balance-delta evidence, not full DEX instruction decoding yet
-- Live Watch alerts only while the app stays open (not a 24/7 server);
-  Telegram needs Divine's bot + server (not built)
+- Live Watch alerts only while the app stays open; Phase 8 backend
+  Telegram alerts are built (cron polling about every 2 minutes) but not
+  live until KV + bot token + webhook setup verifies with a test message
+  — polling latency and the 8-signature poll window are stated limits
 - Holder snapshots/scoreboard are on-device; Meko shared memory is wired via
   proxy but its datapack provisioning was stuck at 23 Dec 2026 12:23 WAT
   (feedback sent) — local-cache only until verified live, never claimed early
@@ -157,6 +180,11 @@ Record on phone, portrait, real live data. Voiceover throughout + music, verify 
 - [x] ContextCon: HackerEarth registration done (solo); Meko account + proxy wiring done
 - [ ] Meko datapack provisioning (stuck 23 Dec 2026, feedback sent) → fresh key into
   Cloudflare secret → verify datapack_list/memory_add/memory_search before claiming Meko live
+- [ ] Phase 8 go-live: KV namespace created + id substituted in
+  proxy/wrangler.toml → Divine creates Telegram bot + pastes token/webhook
+  secret into Cloudflare secrets → setWebhook → TELEGRAM_BOT_USERNAME set
+  in app.js → /start → code → register test wallet → Telegram alert
+  received (only then claim 24/7)
 - [ ] Screenshots: token report, wallet classification, agents panel, market board
 - [ ] Final go-ahead from Divine before submitting anywhere
 

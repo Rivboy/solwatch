@@ -132,6 +132,58 @@ Shipped now, on real public data only:
   buy-vs-sell/fee-only, creator candidates, coordinated clusters) +
   `node scripts/test-v15.mjs` (23 checks).
 
+## Phase 8 additions (23 Dec 2026 — 24/7 backend alerts, v2.2, built not yet live)
+
+Still **3 live, 9 partial, 0 planned**. Phase 8 builds the closed-app
+alert path; it is **not live until the go-live checklist in
+`proxy/PROXY.md` is completed and a test Telegram message verifies end
+to end**. The app panel shows configured / not-configured honestly and
+cannot register anything before then.
+
+- **Polling backend, not webhooks:** the existing Cloudflare Worker gains
+  a Cron Trigger (`*/2 * * * *`) that polls registered wallets via Helius
+  `getSignaturesForAddress` (limit 8), compares against KV-stored
+  last-seen signatures, fetches parsed `getTransaction` only for new
+  signatures (max 4 classified per wallet per cycle, extras marked seen
+  and summarised), and classifies with the same evidence rules as the
+  app: swap-like sell only with token-out + asset-in evidence,
+  transfer-out explicitly **not a confirmed sale**, liquidity-ish
+  removal, dormant revival after >30 days. Latency is labelled
+  everywhere as **checks about every 2 minutes**, never instant.
+- **Telegram pairing, anti-abuse:** `/start` or `/pair` in a private chat
+  with the bot returns a 6-digit single-use code (15-minute expiry,
+  stored hashed in KV). The app registers up to 10 watchlist wallets
+  against that code and baselines each wallet's latest signature so old
+  transactions never alert. Status/unregister also require a fresh code
+  (no enumeration by chat id); `/status` and `/stop` work in the bot.
+  Webhook secret header is verified when `TELEGRAM_WEBHOOK_SECRET` is
+  set. Max 3 Telegram messages per chat per cycle, extras summarised;
+  every message carries the Solscan evidence link and a
+  not-financial-advice line. Same wallet watched by several chats is
+  polled once per cycle; KV is written only when seen-state changes.
+- **App panel:** Watchlist → "24/7 Telegram alerts" with setup steps,
+  labelled pairing-code input, register/status/unregister wired to
+  `/watch/*` API routes, and a health check on panel open. Bot username
+  is one config constant (`TELEGRAM_BOT_USERNAME` in app.js), empty
+  until Divine creates the bot — the panel then shows an honest
+  "bot setup pending" state with steps disabled. Live Watch while-open
+  mode is unchanged; the panel explains the difference in one line.
+- **Go-live still required (see `proxy/PROXY.md`):** Workers KV
+  namespace `solwatch-kv` created 23 Dec 2026 and its id substituted
+  in `proxy/wrangler.toml`; Divine creates the bot via BotFather and
+  pastes `TELEGRAM_BOT_TOKEN`
+  (+ `TELEGRAM_WEBHOOK_SECRET`) into Cloudflare secrets himself, set
+  the Telegram webhook, set `TELEGRAM_BOT_USERNAME`, push, then verify
+  /start → code → register → Telegram alert received before claiming
+  24/7 anywhere.
+- Housekeeping: service-worker shell cache v12, version label v2.2.
+  Tests: `node scripts/test-phase8.mjs` (45 checks: pairing
+  issue/consume/expiry/single-use, register validation/caps/baseline,
+  status/unregister auth, cron detection/dedupe/caps/revival, alert
+  formatting incl. transfer-not-sale, health states, webhook secret,
+  proxy allowlist unchanged — all with mocked KV/Helius/Telegram).
+  Full suite 285/285.
+
 ## Phase 7 additions (23 Dec 2026 — dev history + launchpad truth, v2.1)
 
 Still **3 live, 9 partial, 0 planned** — this phase deepens four partial
@@ -366,9 +418,15 @@ RPC requests are queued sequentially with exponential backoff on HTTP 429/5xx an
   Protocol-specific decoders (exact pool/LP attribution) are Phase 3.
 - Creator discovery is a candidate attempt (authorities + bounded signature paging), not
   proven attribution; busy/old tokens need Helius indexed history to reach creation.
-- Alerts are in-app/on-device. Phase 6 Live Watch re-checks the watchlist only
-  while the app stays open (hidden tab pauses cycles) — it is not a 24/7 server;
-  Telegram push needs Divine's bot + server (not built).
+- Phase 6 Live Watch re-checks the watchlist only while the app stays open
+  (hidden tab pauses cycles). Phase 8 backend Telegram alerts are built
+  (Worker cron polling about every 2 minutes) but **not live** until KV +
+  bot token + webhook setup verifies with a real test message; the app
+  panel shows configured/not-configured honestly until then. Polling
+  latency means alerts can lag a move by up to ~2 minutes plus RPC time,
+  and a wallet bursting >8 signatures between checks can roll older
+  unseen transactions out of the poll window (extras beyond the classify
+  cap are counted in a summary message, never silently claimed checked).
 - Holder-churn snapshots and the alert scoreboard are on-device only; Meko shared
   memory is wired via proxy but its datapack provisioning is stuck (see above), so
   nothing is claimed shared across devices yet.
@@ -390,8 +448,11 @@ RPC requests are queued sequentially with exponential backoff on HTTP 429/5xx an
    withdrawal detection, calibrated risk weights.
 4. **Live monitoring:** Phase 6 shipped while-open Live Watch (sequential
    re-checks, signature dedupe, browser notifications with permission).
-   Next: Helius webhooks/streaming + server event queue for true 24/7,
-   Telegram bot alerts with user thresholds.
+   Phase 8 built the 24/7 backend (Worker cron polling about every
+   2 minutes + Telegram evidence alerts, pairing-code registration);
+   it goes live only after KV/bot/webhook setup verifies end to end.
+   Later if scale demands: Helius webhooks/streaming instead of polling,
+   user alert thresholds.
 5. **Reports & backtesting:** shareable read-only report links, PDF export, historical
    investigation replay with no look-ahead bias, precision/recall/lead-time measurement.
 6. **Production:** auth, rate limiting, audit logs, monitoring, deployment hardening.
@@ -417,7 +478,9 @@ node scripts/test-roadmap.mjs # 17 checks: 12 tappable modules, honest statuses
 node scripts/test-modules.mjs # 17 checks: Phase 4 module logic
 node scripts/test-meko.mjs # 9 checks: Meko proxy tool-call/result parsing
 node scripts/test-phase5.mjs # 26 checks: insider graph, holder snapshots, OHLCV align
-node scripts/test-phase6.mjs # 46 checks: live watch, analyst compare/changed, report card, funder
+node scripts/test-phase6.mjs # 49 checks: live watch, analyst compare/changed, report card, funder
+node scripts/test-phase7.mjs # 50 checks: DAS launch history, launchpad truth, early buyers, scoreboard
+node scripts/test-phase8.mjs # 45 checks: telegram pairing, cron poll, classification honesty (mocked KV/Helius/Telegram)
 node scripts/verify.mjs   # BONK / POPCAT / WIF mints, wallet RPC shapes, CoinGecko 30
 ```
 
