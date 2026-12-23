@@ -16,6 +16,11 @@ const ALLOWED_METHODS = new Set([
   "getParsedTransaction",
   "getBlockHeight",
   "getLatestBlockhash",
+  // Phase 7 dev launch history (Helius DAS, read-only asset lookup).
+  // Same origin/rate-limit/body protections as every method above;
+  // no other DAS methods (no owner/group/search enumeration) are exposed.
+  "getAssetsByCreator",
+  "getAssetsByAuthority",
 ]);
 
 const MAX_BODY_BYTES = 64 * 1024;
