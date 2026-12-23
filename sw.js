@@ -1,5 +1,5 @@
 /* SOLWATCH service worker — app-shell cache, network-first for live APIs. */
-const CACHE = 'solwatch-shell-v7';
+const CACHE = 'solwatch-shell-v8';
 const SHELL = ['./', './index.html', './styles.css', './app.js',
   './manifest.webmanifest', './offline.html',
   './icons/icon-192.png', './icons/icon-512.png',
@@ -33,7 +33,10 @@ self.addEventListener('fetch', (e) => {
   // Navigations: network-first, fall back to cached shell, then offline page.
   if (e.request.mode === 'navigate') {
     e.respondWith(fetch(e.request)
-      .then((res) => { const copy = res.clone(); caches.open(CACHE).then((c) => c.put('./index.html', copy)); return res; })
+      .then((res) => { const copy = res.clone();
+        caches.open(CACHE).then((c) => c.put('./index.html', copy))
+          .catch((e) => console.warn('SOLWATCH shell cache update failed:', e));
+        return res; })
       .catch(() => caches.match('./index.html').then((r) => r || caches.match('./offline.html'))));
     return;
   }
@@ -41,7 +44,9 @@ self.addEventListener('fetch', (e) => {
   // Static shell assets: cache-first, refresh in background.
   e.respondWith(caches.match(e.request).then((cached) => {
     const network = fetch(e.request).then((res) => {
-      if (res.ok) { const copy = res.clone(); caches.open(CACHE).then((c) => c.put(e.request, copy)); }
+      if (res.ok) { const copy = res.clone();
+        caches.open(CACHE).then((c) => c.put(e.request, copy))
+          .catch((e) => console.warn('SOLWATCH shell cache update failed:', e)); }
       return res;
     }).catch(() => cached);
     return cached || network;

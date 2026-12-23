@@ -59,21 +59,21 @@ for (const [symbol, mint] of Object.entries(MINTS)) {
 console.log('\n=== wallet RPC shape check (wSOL mint account) ===');
 const busy = 'So11111111111111111111111111111111111111112';
 const bal = await rpc('getBalance', [busy]);
-console.log(`getBalance lamports=${bal.value}`);
+console.log(`getBalance lamports=${Number(bal.value)}`);
 await sleep(700);
 const wsigs = await rpc('getSignaturesForAddress', [busy, { limit: 3 }]);
-console.log(`signatures=${wsigs.length} latest=${wsigs[0]?.signature}`);
+console.log(`signatures=${Number(wsigs.length)} latest=${encodeURIComponent(String(wsigs[0]?.signature ?? 'none'))}`);
 if (wsigs[0]) {
   await sleep(700);
   const tx = await rpc('getTransaction', [wsigs[0].signature, { encoding: 'jsonParsed', maxSupportedTransactionVersion: 0 }]);
-  console.log(`getTransaction parsed=${!!tx} preTokenBalances=${tx?.meta?.preTokenBalances?.length} postTokenBalances=${tx?.meta?.postTokenBalances?.length}`);
+  console.log(`getTransaction parsed=${!!tx} preTokenBalances=${Number(tx?.meta?.preTokenBalances?.length ?? 0)} postTokenBalances=${Number(tx?.meta?.postTokenBalances?.length ?? 0)}`);
 }
 
 console.log('\n=== CoinGecko 30-token board ===');
 const ids = 'bitcoin,ethereum,solana,binancecoin,ripple,cardano,dogecoin,tron,litecoin,avalanche-2,chainlink,polkadot,polygon-ecosystem-token,near,aptos,sui,arbitrum,optimism,injective-protocol,pepe,dogwifcoin,bonk,jupiter-exchange-solana,render-token,fetch-ai,bittensor,the-open-network,shiba-inu,uniswap,aave';
 const cg = await fetch('https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&ids=' + ids + '&price_change_percentage=24h&sparkline=true');
 const markets = await cg.json();
-console.log(`status=${cg.status} returned=${Array.isArray(markets) ? markets.length : 'error'} of 30`);
+console.log(`status=${Number(cg.status)} returned=${Array.isArray(markets) ? Number(markets.length) : 'error'} of 30`);
 if (Array.isArray(markets)) {
   const missing = ids.split(',').filter((id) => !markets.some((c) => c.id === id));
   console.log('missing ids:', missing.length ? missing.join(',') : 'none');

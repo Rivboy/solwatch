@@ -163,7 +163,7 @@ three partial modules rather than relabelling them:
   if GeckoTerminal is unavailable/rate-limited, the timeline is kept with an
   honest fallback label and no invented prices. Still a reconstruction,
   not a point-in-time backtest.
-- Housekeeping: service-worker shell cache v7, version label v1.9,
+- Housekeeping: service-worker shell cache v8, version label v1.9,
   `.gitignore` present (secrets/env/keystores/wrangler state excluded).
   Tests: `node scripts/test-phase5.mjs` (26 checks: graph building incl.
   null/unrecognised networks, snapshot diff, OHLCV parse/align). Full suite
@@ -348,4 +348,4 @@ shared-memory agents, 12-module roadmap). Desktop gets a sidebar, mobile a
 bottom tab bar with an alerts badge; clicking a tab shows only that
 interface. Cross-links (watchlist re-scan, exposure scan, top-holding
 investigation) jump to the correct tab. PWA manifest/service worker/install
-prompt unchanged (shell cache at v7 as of v1.9).
+prompt unchanged (shell cache at v8 as of v1.9).
