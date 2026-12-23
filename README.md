@@ -132,13 +132,16 @@ Shipped now, on real public data only:
   buy-vs-sell/fee-only, creator candidates, coordinated clusters) +
   `node scripts/test-v15.mjs` (23 checks).
 
-## Phase 8 additions (23 Dec 2026 — 24/7 backend alerts, v2.2, built not yet live)
+## Phase 8 additions (23 Dec 2026 — 24/7 backend alerts, v2.2, backend live)
 
-Still **3 live, 9 partial, 0 planned**. Phase 8 builds the closed-app
-alert path; it is **not live until the go-live checklist in
-`proxy/PROXY.md` is completed and a test Telegram message verifies end
-to end**. The app panel shows configured / not-configured honestly and
-cannot register anything before then.
+Still **3 live, 9 partial, 0 planned** for the 12 modules. Phase 8's
+closed-app alert backend is **live and configured** (health verified
+23 Dec 2026: KV + Telegram + Helius green, webhook registered with no
+pending updates or errors; Divine paired via @Solwatch_alert_bot,
+registered 1 wallet, and `/status` confirmed it). First movement alert
+is pending that wallet actually moving — registration baselines old
+transactions by design. The app panel shows configured /
+not-configured honestly.
 
 - **Polling backend, not webhooks:** the existing Cloudflare Worker gains
   a Cron Trigger (`*/2 * * * *`) that polls registered wallets via Helius
@@ -168,22 +171,21 @@ cannot register anything before then.
   username constant in app.js). Until health reports configured the
   panel shows an honest not-configured state. Live Watch while-open
   mode is unchanged; the panel explains the difference in one line.
-- **Go-live still required (see `proxy/PROXY.md`):** Workers KV
-  namespace `solwatch-kv` created 23 Dec 2026 and its id substituted
-  in `proxy/wrangler.toml`; bot `@Solwatch_alert_bot` created 23 Dec
-  2026; Divine pastes `TELEGRAM_BOT_TOKEN`
-  (+ `TELEGRAM_WEBHOOK_SECRET`) into Cloudflare secrets himself, then
-  `POST /watch/setup-webhook` self-registers the webhook from env
-  secrets (token never leaves Cloudflare), then verify
-  /start → code → register → Telegram alert received before claiming
-  24/7 anywhere.
-- Housekeeping: service-worker shell cache v12, version label v2.2.
-  Tests: `node scripts/test-phase8.mjs` (45 checks: pairing
+- **Go-live done 23 Dec 2026 (see `proxy/PROXY.md`):** KV namespace
+  `solwatch-kv` created, bot `@Solwatch_alert_bot` created, Divine
+  pasted both secrets into Cloudflare himself, `POST
+  /watch/setup-webhook` self-registered the webhook from env secrets
+  (token never left Cloudflare), health `configured:true`, pairing +
+  register + `/status` verified with 1 wallet. Remaining proof: first
+  movement alert when a registered wallet transacts; monitor Helius
+  credit burn over the first day.
+- Housekeeping: service-worker shell cache v13, version label v2.2.
+  Tests: `node scripts/test-phase8.mjs` (47 checks: pairing
   issue/consume/expiry/single-use, register validation/caps/baseline,
   status/unregister auth, cron detection/dedupe/caps/revival, alert
   formatting incl. transfer-not-sale, health states, webhook secret,
   proxy allowlist unchanged — all with mocked KV/Helius/Telegram).
-  Full suite 285/285.
+  Full suite 287/287.
 
 ## Phase 7 additions (23 Dec 2026 — dev history + launchpad truth, v2.1)
 
