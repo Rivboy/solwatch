@@ -21,16 +21,22 @@ via proxy + DexScreener outcomes, bounded fallback), launchpad truth
 reports it), early-buyer sniper window for young tokens inside strict
 bounds, scoreboard auto-outcomes from Live Watch alert-time price/risk;
 statuses unchanged 3/9/0 · **Phase 8 (23 Dec, v2.2)** = 24/7 backend
-alerts built: Worker cron polling about every 2 minutes (not webhooks,
-never "instant"), KV last-seen dedupe, same classification evidence
-rules, Telegram pairing-code registration (single-use 6-digit codes,
-max 10 wallets/chat), app panel with honest configured/not-configured
-health. **Built, not yet live** — goes live only after KV namespace +
-bot token secret + webhook + end-to-end test message verify (checklist
-in `proxy/PROXY.md`); statuses unchanged 3/9/0 until then.
-Remaining: server streaming/webhooks if polling scale demands, public
-track record, point-in-time backtesting, sell-speed/holder outcomes
-per launch.
+alerts **live + registration verified**: Worker cron polling about
+every 2 minutes (not webhooks, never "instant"), KV last-seen dedupe,
+Telegram pairing-code registration (single-use 6-digit codes, max 10
+wallets/chat), first movement alert pending a registered wallet
+transacting · **Phase 9 (23 Dec, v2.3)** = indexed swap decoding:
+Helius Enhanced Transactions via proxy `/enhanced-tx`, evidence-graded
+labels (indexer-confirmed Confirmed swap / Liquidity removed (indexed)
+vs inferred swap-like / liquidity-ish) across wallet scans, Live
+Watch, Telegram backend, coordinated/smart-money/dump-replay/analyst;
+batched + per-signature cached because Enhanced costs 100
+credits/request; statuses unchanged 3/9/0.
+Remaining: Parsed Events migration (10 credits/request successor) when
+credit burn demands, server streaming/webhooks if polling scale
+demands, public track record, point-in-time backtesting,
+sell-speed/holder outcomes per launch, Play Store package (deferred
+by Divine 23 Dec).
 
 ---
 
@@ -240,12 +246,24 @@ per launch.
    (GeckoTerminal pools, curve % only if Pump.fun reports it),
    early-buyer sniper window inside strict bounds, scoreboard
    auto-outcomes. Statuses unchanged: 3 live, 9 partial.
-8. **Phase 8 (v2.2, 23 Dec):** 24/7 backend alerts built — Worker cron
-   polling about every 2 minutes (honest latency, not instant, not
-   webhooks), KV pairing codes + last-seen dedupe, Telegram evidence
-   alerts with transfer≠sale wording, app registration panel with
-   health state. **Not live until** KV namespace id replaces the
-   wrangler placeholder, Divine pastes the bot token (+ webhook
-   secret) into Cloudflare secrets, the webhook is set, and a test
-   alert verifies end to end. Statuses unchanged: 3 live, 9 partial
-   until that verification passes.
+8. **Phase 8 (v2.2, 23 Dec):** 24/7 backend alerts **live** — Worker
+   cron polling about every 2 minutes (honest latency, not instant,
+   not webhooks), KV pairing codes + last-seen dedupe, Telegram
+   evidence alerts with transfer≠sale wording, app registration panel
+   with health state. Verified 23 Dec: KV + @Solwatch_alert_bot +
+   secrets pasted by Divine + webhook self-registered + health
+   configured:true + pairing/register/`/status` with 1 wallet. First
+   movement alert pending a registered wallet transacting.
+   Statuses unchanged: 3 live, 9 partial.
+9. **Phase 9 (v2.3, 23 Dec):** indexed swap decoding — Helius Enhanced
+   Transactions (`POST /v0/transactions`) behind proxy
+   `POST /enhanced-tx` (origin/rate/body caps, max 10 validated
+   signatures, sanitized errors, key server-side only).
+   Indexer-typed SWAP/liquidity/transfer with wallet legs earns
+   confirmed labels with amounts + DEX source; UNKNOWN/unavailable/
+   no-legs falls back to inferred swap-like/liquidity-ish. App batches
+   + caches per signature (100 credits/request discipline); backend
+   batches per wallet, 4 batches/cycle cap, failure never breaks
+   polling/seen-state. Deepens #1/#4/#9/#10 + both alert paths.
+   Statuses unchanged: 3 live, 9 partial — evidence quality up,
+   module scope not inflated. Tests 331/331.

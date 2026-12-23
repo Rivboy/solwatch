@@ -4,7 +4,15 @@
 SOLWATCH — Solana Developer & Insider Early-Warning Intelligence
 
 ## Tagline
-Don't just learn when a dev sold. See the warning signs before the dump — with on-chain evidence for every alert.
+Evidence before exits: shared-memory agents that remember every dev-wallet scan — and only call a swap confirmed when the indexer proves it.
+
+## Current state (23 Dec 2026, v2.3)
+Live at https://solwatch.pages.dev · repo https://github.com/Rivboy/solwatch ·
+commit: parent fills after push (placeholder — do not submit with this line) ·
+tests 331/331 · SonarCloud gate passed at v2.2 (re-verify after v2.3 push) ·
+modules 3 live / 9 partial / 0 planned · Telegram backend live,
+registration verified, first movement alert pending · Meko datapack
+stuck provider-side, local-cache only, never claimed live.
 
 ## One-liner
 Paste any Solana token mint or dev wallet: SOLWATCH investigates mint/freeze authority,
@@ -23,8 +31,10 @@ holders and concentration, deepest-pool liquidity and 24h buy/sell pressure, the
 a transparent 0–100 observed-risk score where every factor shows its evidence and every
 metric links to Solscan. Paste a dev or insider wallet and it tracks balance, holdings and
 activity, flags a dormant wallet waking up after 30+ days of silence, and classifies recent
-transactions from parsed balance changes — swap-like sell evidence only when tokens left
-and another asset arrived in the same transaction. A transfer is never mislabelled a sale.
+transactions with evidence grades: **Confirmed swap** only when the Helius indexer types a
+transaction SWAP with the wallet's legs (sold/bought/swapped amounts + DEX source);
+balance-delta evidence alone stays **swap-like (inferred)**. A transfer is never
+mislabelled a sale in either grade.
 
 Three agents — Watcher, Risk and Memory — write into one shared memory after every scan.
 Memory recalls the previous scan of the same address and flags what changed: risk jumps,
@@ -106,7 +116,7 @@ graph discovery, Telegram alerts and historical backtesting.
   (never a win) against later scans.
 - Module statuses unchanged: **3 live, 9 partial, 0 planned**. Tests 240/240.
 
-## v2.2 (23 Dec 2026 — 24/7 backend alerts, built not yet live)
+## v2.2 (23 Dec 2026 — 24/7 backend alerts, live + registration verified)
 - **Backend polling alerts:** Cloudflare Worker cron checks registered
   wallets about every 2 minutes via Helius (signature compare against
   KV last-seen, parsed-tx classification with the same evidence rules:
@@ -119,23 +129,46 @@ graph discovery, Telegram alerts and historical backtesting.
   expiry, stored hashed); the app registers up to 10 watchlist wallets
   and baselines old activity so history never alerts. Status/unregister
   require a fresh code; `/status` and `/stop` work in the bot.
-- **Honest status:** built and unit-tested with mocked KV/Helius/
-  Telegram (45 checks), but **not live** until the KV namespace exists,
-  Divine pastes the bot token into Cloudflare secrets, the webhook is
-  set, and a test alert verifies end to end. The app panel shows
-  configured/not-configured from a health endpoint and cannot register
-  before then. Module statuses unchanged: **3 live, 9 partial,
-  0 planned**. Tests 285/285.
+- **Honest status:** live and configured 23 Dec 2026 (KV + bot +
+  secrets pasted by Divine + webhook self-registered + health
+  configured:true + pairing/register/`/status` verified with 1 quiet
+  wallet). First movement alert pending that wallet transacting.
+  Module statuses unchanged: **3 live, 9 partial, 0 planned**.
+  Tests at v2.2: 287/287.
+
+## v2.3 (23 Dec 2026 — Phase 9 indexed swap decoding + finish pack)
+- **Evidence-graded classification:** Helius Enhanced Transactions via
+  proxy `POST /enhanced-tx` (origin allowlist, rate limit, 16 KB body,
+  max 10 validated 64-byte signatures/batch, server-side key only,
+  sanitized upstream errors). Official cost 100 credits/request, so the
+  app batches (wallet scan 6, Live Watch one batch/cycle) and caches
+  trimmed parses per signature on-device (cap 200); backend batches per
+  wallet with a 4-batch/cycle cap and inferred fallback on any failure.
+- **Labels:** Confirmed swap — sold/bought/swapped X for Y via SOURCE and
+  Liquidity removed/added (indexed) only with indexer type + wallet
+  legs; otherwise swap-like / liquidity-ish (inferred). Transfer ≠ sale
+  in both grades. Wallet UI, Live Watch, Telegram titles, coordinated
+  check, smart-money counts, dump replay and analyst swap answers all
+  split confirmed vs inferred.
+- **Honest limits:** Enhanced Transactions is Helius legacy/maintenance
+  (successor Parsed Events, 10 credits/request; classifier normalises
+  that envelope too). `/enhanced-tx` live verification with a real
+  public signature happens after deploy; pre-deploy proof is
+  docs-shaped fixtures. First Telegram movement alert still pending a
+  registered wallet transacting. Module statuses unchanged:
+  **3 live, 9 partial, 0 planned**. Tests 331/331.
 
 ## Honest limitations
 - Public RPC rate-limits largest-holder calls from some IPs → labelled unavailability,
   reduced confidence (Helius in Phase 2 fixes this)
 - Concentration includes pool vaults (upper bound, labelled)
-- Classification is balance-delta evidence, not full DEX instruction decoding yet
+- Classification is evidence-graded: indexer-confirmed only where
+  Helius types the tx with wallet legs; everything else is inferred
+  balance-delta evidence and labelled swap-like/liquidity-ish
 - Live Watch alerts only while the app stays open; Phase 8 backend
-  Telegram alerts are built (cron polling about every 2 minutes) but not
-  live until KV + bot token + webhook setup verifies with a test message
-  — polling latency and the 8-signature poll window are stated limits
+  Telegram alerts are live (cron polling about every 2 minutes,
+  registration verified, first movement alert pending) — polling
+  latency and the 8-signature poll window are stated limits
 - Holder snapshots/scoreboard are on-device; Meko shared memory is wired via
   proxy but its datapack provisioning was stuck at 23 Dec 2026 12:23 WAT
   (feedback sent) — local-cache only until verified live, never claimed early

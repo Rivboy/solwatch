@@ -1,6 +1,7 @@
 'use strict';
-/* SOLWATCH v2.2 (Phase 8 backend Telegram alerts — built, goes live only
-   after bot/KV setup verifies; Phase 7 dev history + launchpad truth;
+/* SOLWATCH v2.3 (Phase 9 indexed swap decoding via Helius Enhanced
+   Transactions through the proxy, evidence-graded confirmed vs inferred;
+   Phase 8 backend Telegram alerts live; Phase 7 dev history + launchpad truth;
    Phase 6 live watch; Phase 5 evidence depth; Phase 4 made
    all 12 modules run live) — Solana developer & insider early-warning
    intelligence. Phase 6 adds Live Watch (sequential re-checks while the
@@ -17,8 +18,9 @@
    and a deeper DexScreener liquidity panel (lock status UNKNOWN).
    See ROADMAP.md for all 12 approved modules and their phases.
    Core honesty rules:
-   - A transfer is NEVER labelled a sale. Only parsed balance evidence
-     (token out + another asset in, same tx) earns "swap-like".
+   - A transfer is NEVER labelled a sale. "Confirmed swap" requires the
+     Helius indexer to type the tx SWAP with wallet legs; parsed balance
+     evidence alone (token out + asset in) earns only "swap-like".
    - Risk score is observed-risk, not a rug probability.
    - Fallback/demo data is always labelled as such. */
 
@@ -150,15 +152,17 @@ function churnProxy(sigs, nowSec) {
    Phase 2-3). Caution score 0-100 with every factor's evidence shown. */
 function devReputation({ activity, classified, holdingsCount, sol, launchHistory }) {
   const cls = classified || [];
-  const swaps = cls.filter((c) => c.cls && c.cls.kind === 'swap' && c.cls.subtype !== 'buy').length;
+  const sellCls = cls.filter((c) => c.cls && c.cls.kind === 'swap' && c.cls.subtype !== 'buy');
+  const swaps = sellCls.length;
+  const confirmedSwaps = sellCls.filter((c) => c.cls.evidenceGrade === 'indexed-confirmed').length;
   const transfers = cls.filter((c) => c.cls && c.cls.kind === 'transfer').length;
   const receives = cls.filter((c) => c.cls && c.cls.kind === 'receive').length;
   const factors = [];
   let score = 0;
   const swapPts = Math.min(36, swaps * 12);
   score += swapPts;
-  factors.push({ name: 'Swap-like sell evidence', points: swapPts,
-    evidence: `${swaps} of last ${cls.length} classified txs show tokens out + asset in (sell-shaped; buys excluded).` });
+  factors.push({ name: 'Sell evidence (confirmed + swap-like)', points: swapPts,
+    evidence: `${swaps} of last ${cls.length} classified txs are sells (${confirmedSwaps} indexer-confirmed, ${swaps - confirmedSwaps} inferred swap-like; buys excluded).` });
   const distPts = Math.min(24, transfers * 8);
   score += distPts;
   factors.push({ name: 'Distributions out', points: distPts,
@@ -369,7 +373,8 @@ function coordinatedActivity(scans, watchItems, nowMs, windowMs) {
         : e.kind === 'transfer' ? 'transfer' : null;
       if (!kind) continue;
       events.push({ wallet: w.address, label: w.label || s.label || short(w.address),
-        kind, at: e.at * 1000, signature: e.signature || null });
+        kind, at: e.at * 1000, signature: e.signature || null,
+        evidenceGrade: e.evidenceGrade || 'inferred' });
     }
   }
   events.sort((a, b) => a.at - b.at);
@@ -385,7 +390,8 @@ function coordinatedActivity(scans, watchItems, nowMs, windowMs) {
           kinds: [...new Set(group.map((e) => e.kind))],
           eventCount: group.length,
           start: group[0].at, end: group[group.length - 1].at,
-          signatures: group.map((e) => e.signature).filter(Boolean).slice(0, 4) });
+          signatures: group.map((e) => e.signature).filter(Boolean).slice(0, 4),
+        confirmedCount: group.filter((e) => e.evidenceGrade === 'indexed-confirmed').length });
       }
     }
   }
@@ -397,7 +403,7 @@ function coordinatedActivity(scans, watchItems, nowMs, windowMs) {
     verdict: scannedWallets < 2
       ? 'Scan at least 2 watchlist wallets to check for coordinated activity.'
       : top.length
-        ? `${top.length} cluster(s): multiple watched wallets sold/transferred within the same hour. Pattern only — market-wide moves can look coordinated.`
+        ? `${top.length} cluster(s): multiple watched wallets sold/transferred within the same hour (${top.reduce((n, c) => n + (c.confirmedCount || 0), 0)} indexer-confirmed event(s), rest inferred). Pattern only — market-wide moves can look coordinated.`
         : 'No same-hour sell/transfer overlap across recently scanned watchlist wallets.' };
 }
 
@@ -1457,7 +1463,7 @@ function classifyTx(tx, wallet) {
   const ix = instructionEvidence(tx);
   const dexNote = ix.dexNames.length ? ` DEX route: ${ix.dexNames.join(', ')}.` : '';
   const typeNote = ix.types.length ? ` Instructions: ${ix.types.slice(0, 5).join(', ')}.` : '';
-  const base = { programs: ix.programs, instructionTypes: ix.types, dexNames: ix.dexNames,
+  const base = { evidenceGrade: 'inferred', programs: ix.programs, instructionTypes: ix.types, dexNames: ix.dexNames,
     solDelta, tokenOut: out.map(([mint, v]) => ({ mint, amount: Math.abs(v) })),
     tokenIn: inn.map(([mint, v]) => ({ mint, amount: v })) };
 
@@ -1470,7 +1476,7 @@ function classifyTx(tx, wallet) {
     return { ...base, kind: 'liquidity', subtype: removing ? 'liquidity-ish (remove/rebalance)' : 'liquidity-ish (add)',
       label: removing ? 'Liquidity-ish (remove/rebalance)' : 'Liquidity-ish (add)', confidence: 'Medium',
       evidence: `Liquidity instruction evidence with token movement (out: ${out.length ? fmtSide(out) : 'none'}; in: ${inn.length ? fmtSide(inn) : 'none'}). ` +
-        'Labelled liquidity-ish, not a confirmed pool withdrawal — protocol decoding is Phase 3.' + dexNote + typeNote };
+        'Labelled liquidity-ish (inferred grade), not a confirmed pool withdrawal — indexed decoding could not prove this tx.' + dexNote + typeNote };
   }
   if (out.length && (inn.length || solDelta > 0.00001)) {
     return { ...base, kind: 'swap', subtype: 'sell',
@@ -1504,6 +1510,363 @@ function classifyTx(tx, wallet) {
   }
   return { ...base, kind: 'unknown', subtype: 'other', label: 'Other interaction', confidence: 'Low',
     evidence: 'No SOL/token balance change detected for this wallet (approval, account creation, or interaction only).' + dexNote + typeNote };
+}
+
+/* ================= Phase 9 (v2.3): indexed swap decoding ==============
+   Helius Enhanced Transactions (POST /v0/transactions, official docs:
+   batch up to 100, 100 credits PER REQUEST) is reached only through the
+   SOLWATCH proxy /enhanced-tx route — the API key never reaches the
+   browser. Because one request costs 100 credits regardless of batch
+   size, callers batch up to ENHANCED_TX_BATCH_CAP signatures in ONE
+   call and results are cached per signature on-device (transactions are
+   immutable, so a cached parse never goes stale).
+   Evidence grades, plain words:
+   - "indexed-confirmed": the Helius indexer typed the transaction
+     (SWAP / ADD_LIQUIDITY / REMOVE_LIQUIDITY / TRANSFER / BURN) and the
+     watched wallet's legs are visible. Only this grade may say
+     "Confirmed swap" or "Liquidity removed (indexed)".
+   - "inferred": balance-delta classification from parsed RPC data
+     (classifyTx). Sell-shaped, labelled swap-like — never confirmed.
+   Enhanced unavailable/UNKNOWN/unrecognised -> null here, and every
+   caller falls back to classifyTx. A transfer stays not-a-sale in both
+   grades. Note: Helius marks Enhanced Transactions legacy/maintenance
+   (successor Parsed Events, 10 credits/request); the classifier also
+   normalises the Parsed Events envelope defensively so a future proxy
+   endpoint swap does not change labels. */
+const ENHANCED_TX_PROXY_URL = 'https://solwatch-proxy.divboy542.workers.dev/enhanced-tx';
+const ENHANCED_TX_BATCH_CAP = 10;
+const ENHANCED_TX_CACHE_KEY = 'solwatch.enhancedTx.v1';
+const ENHANCED_TX_CACHE_CAP = 200;
+const KNOWN_MINT_SYMBOLS = {
+  'So11111111111111111111111111111111111111112': 'SOL',
+  'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v': 'USDC',
+  'Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB': 'USDT',
+  'DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263': 'BONK',
+  '7GCihgDB8fe6KNjn2MYtkzZcRjQy3t9GHdC8uHYmW2hr': 'POPCAT',
+};
+const QUOTE_SYMBOLS = new Set(['SOL', 'USDC', 'USDT']);
+function isValidSignature(sig) {
+  return typeof sig === 'string' && /^[1-9A-HJ-NP-Za-km-z]{64,88}$/.test(sig.trim());
+}
+function enhancedSourceLabel(source) {
+  const map = { JUPITER: 'Jupiter', RAYDIUM: 'Raydium', PUMP_FUN: 'Pump.fun',
+    PUMP_AMM: 'PumpSwap', ORCA: 'Orca', METEORA: 'Meteora',
+    PHOENIX: 'Phoenix', SYSTEM_PROGRAM: 'System Program' };
+  const raw = String(source || '').trim();
+  if (!raw) return 'an indexed DEX route';
+  return map[raw] || raw.toLowerCase().replace(/_/g, ' ')
+    .replace(/\b\w/g, (c) => c.toUpperCase());
+}
+function assetLabel(asset) {
+  if (!asset) return 'an unknown asset';
+  const name = asset.symbol || (asset.mint ? short(asset.mint) : 'SOL');
+  return (Number.isFinite(asset.amount) ? fmtNum(asset.amount, 2) + ' ' : '') + name;
+}
+function rawToUi(raw, decimals) {
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return null;
+  const d = Number.isFinite(Number(decimals)) ? Number(decimals) : 0;
+  return n / Math.pow(10, d);
+}
+/* Normalise Enhanced (flat) and Parsed Events ({signature,parsed})
+   envelopes into one shape. Returns null for unusable items. */
+function normalizeEnhancedTx(item) {
+  if (!item || typeof item !== 'object') return null;
+  if (item.parsed && typeof item.parsed === 'object') {
+    if (item.parserStatus && item.parserStatus !== 'OK') return null;
+    const p = item.parsed;
+    const summary = p.summary || {};
+    const parsedData = summary.parsedData || {};
+    return { signature: item.signature || p.signature || null,
+      type: summary.type ? String(summary.type).toUpperCase() : 'UNKNOWN',
+      source: parsedData.protocol || summary.source || null,
+      description: summary.description || null,
+      fee: p.fee, feePayer: p.feePayer, timestamp: p.blockTime,
+      nativeTransfers: p.nativeTransfers || [],
+      tokenTransfers: (p.tokenTransfers || []).map((t) => ({
+        ...t,
+        tokenAmount: t.rawTokenAmount !== undefined
+          ? rawToUi(t.rawTokenAmount, t.decimals) : t.tokenAmount,
+      })),
+      accountData: p.accountData || [],
+      events: parsedData.swap || parsedData.tokenInputs || parsedData.tokenOutputs
+        ? { swap: parsedData.swap || parsedData } : (p.events || {}) };
+  }
+  if (!item.signature && !item.type) return null;
+  return { signature: item.signature || null,
+    type: String(item.type || 'UNKNOWN').toUpperCase(),
+    source: item.source || null, description: item.description || null,
+    fee: item.fee, feePayer: item.feePayer, timestamp: item.timestamp,
+    nativeTransfers: item.nativeTransfers || [],
+    tokenTransfers: item.tokenTransfers || [],
+    accountData: item.accountData || [], events: item.events || {} };
+}
+/* Wallet legs from events.swap when present (authoritative direction),
+   else net accountData balance changes, else transfer lists. Amounts
+   are UI amounts; unknown amounts stay null and are never invented. */
+function enhancedWalletLegs(tx, wallet) {
+  const out = [], inn = [];
+  const push = (list, mint, amount) => {
+    if (!mint && amount === null) return;
+    const symbol = mint ? (KNOWN_MINT_SYMBOLS[mint] || null) : 'SOL';
+    const existing = list.find((a) => a.mint === mint);
+    if (existing) {
+      if (Number.isFinite(existing.amount) && Number.isFinite(amount))
+        existing.amount += amount;
+      else if (!Number.isFinite(existing.amount)) existing.amount = amount;
+    } else list.push({ mint: mint || null, symbol, amount });
+  };
+  const swap = tx.events && tx.events.swap;
+  if (swap && (swap.tokenInputs || swap.tokenOutputs ||
+      swap.nativeInput || swap.nativeOutput)) {
+    (swap.tokenInputs || []).forEach((t) => {
+      if (t.userAccount === wallet)
+        push(out, t.mint, t.rawTokenAmount
+          ? rawToUi(t.rawTokenAmount.tokenAmount, t.rawTokenAmount.decimals)
+          : (Number.isFinite(Number(t.tokenAmount)) ? Number(t.tokenAmount) : null));
+    });
+    (swap.tokenOutputs || []).forEach((t) => {
+      if (t.userAccount === wallet)
+        push(inn, t.mint, t.rawTokenAmount
+          ? rawToUi(t.rawTokenAmount.tokenAmount, t.rawTokenAmount.decimals)
+          : (Number.isFinite(Number(t.tokenAmount)) ? Number(t.tokenAmount) : null));
+    });
+    if (swap.nativeInput && swap.nativeInput.account === wallet) {
+      const amt = rawToUi(swap.nativeInput.amount, 9);
+      if (amt > 0.00001) push(out, null, amt);
+    }
+    if (swap.nativeOutput && swap.nativeOutput.account === wallet) {
+      const amt = rawToUi(swap.nativeOutput.amount, 9);
+      if (amt > 0.00001) push(inn, null, amt);
+    }
+    if (out.length || inn.length) return { out, inn, via: 'events.swap' };
+  }
+  // Net balance changes (accountData): signed raw amounts with decimals.
+  const net = new Map();
+  let nativeChange = null;
+  (tx.accountData || []).forEach((a) => {
+    (a.tokenBalanceChanges || []).forEach((c) => {
+      if (c.userAccount !== wallet || !c.mint || !c.rawTokenAmount) return;
+      const ui = rawToUi(c.rawTokenAmount.tokenAmount,
+        c.rawTokenAmount.decimals);
+      if (ui !== null) net.set(c.mint, (net.get(c.mint) || 0) + ui);
+    });
+    if (a.account === wallet && Number.isFinite(Number(a.nativeBalanceChange)))
+      nativeChange = Number(a.nativeBalanceChange);
+  });
+  net.forEach((v, mint) => {
+    if (v < -1e-9) push(out, mint, Math.abs(v));
+    else if (v > 1e-9) push(inn, mint, v);
+  });
+  if (nativeChange !== null) {
+    let sol = nativeChange / 1e9;
+    if (tx.feePayer === wallet && Number.isFinite(Number(tx.fee)))
+      sol += Number(tx.fee) / 1e9; // fee dip is not a buy payment
+    if (sol < -0.00001) push(out, null, Math.abs(sol));
+    else if (sol > 0.00001) push(inn, null, sol);
+  }
+  if (out.length || inn.length) return { out, inn, via: 'accountData' };
+  // Last resort: transfer lists. Enhanced tokenAmount units are not
+  // documented as UI-scaled, so amounts stay null unless decimals ride
+  // along — direction and mint are still indexer evidence.
+  (tx.tokenTransfers || []).forEach((t) => {
+    const amt = t.rawTokenAmount !== undefined
+      ? rawToUi(t.rawTokenAmount, t.decimals)
+      : (Number.isFinite(Number(t.decimals)) &&
+          Number.isFinite(Number(t.tokenAmount))
+        ? rawToUi(t.tokenAmount, t.decimals) : null);
+    if (t.fromUserAccount === wallet) push(out, t.mint, amt);
+    if (t.toUserAccount === wallet) push(inn, t.mint, amt);
+  });
+  (tx.nativeTransfers || []).forEach((t) => {
+    const amt = rawToUi(t.amount, 9);
+    if (t.fromUserAccount === wallet && amt > 0.00001) push(out, null, amt);
+    if (t.toUserAccount === wallet && amt > 0.00001) push(inn, null, amt);
+  });
+  return { out, inn, via: 'transfers' };
+}
+function classifyEnhancedTx(item, wallet) {
+  const tx = normalizeEnhancedTx(item);
+  if (!tx || !wallet) return null;
+  const type = tx.type;
+  const source = enhancedSourceLabel(tx.source);
+  const legs = enhancedWalletLegs(tx, wallet);
+  const tokenOut = legs.out.filter((a) => a.mint)
+    .map((a) => ({ mint: a.mint, amount: a.amount }));
+  const tokenIn = legs.inn.filter((a) => a.mint)
+    .map((a) => ({ mint: a.mint, amount: a.amount }));
+  const solOut = legs.out.find((a) => !a.mint);
+  const solIn = legs.inn.find((a) => !a.mint);
+  const base = { confidence: 'High', evidenceGrade: 'indexed-confirmed',
+    enhancedType: type, source: tx.source || null, sourceLabel: source,
+    tokenOut, tokenIn,
+    solDelta: (solIn && Number.isFinite(solIn.amount) ? solIn.amount : 0) -
+      (solOut && Number.isFinite(solOut.amount) ? solOut.amount : 0),
+    dexNames: tx.source ? [source] : [], programs: [], instructionTypes: [] };
+  const gradeNote = ' Evidence grade: indexed-confirmed (Helius typed this ' +
+    type + ' via ' + source + '), not inferred from balance deltas.';
+  if (type === 'SWAP') {
+    if (!legs.out.length || !legs.inn.length) return null; // legs unproven
+    const isQuote = (a) => !a.mint || QUOTE_SYMBOLS.has(a.symbol);
+    const nonQuoteOut = legs.out.filter((a) => !isQuote(a));
+    const nonQuoteIn = legs.inn.filter((a) => !isQuote(a));
+    const quoteOut = legs.out.filter(isQuote);
+    const quoteIn = legs.inn.filter(isQuote);
+    const outText = legs.out.map(assetLabel).join(' + ');
+    const inText = legs.inn.map(assetLabel).join(' + ');
+    if (nonQuoteOut.length && quoteIn.length && !nonQuoteIn.length) {
+      return { ...base, kind: 'swap', subtype: 'sell',
+        label: `Confirmed swap — sold ${outText} for ${inText} via ${source}`,
+        evidence: `Indexer-confirmed sale: ${outText} out, ${inText} in, routed via ${source}.` + gradeNote };
+    }
+    if (nonQuoteIn.length && quoteOut.length && !nonQuoteOut.length) {
+      return { ...base, kind: 'swap', subtype: 'buy',
+        label: `Confirmed swap — bought ${inText} for ${outText} via ${source}`,
+        evidence: `Indexer-confirmed buy: ${outText} out, ${inText} in, routed via ${source}.` + gradeNote };
+    }
+    return { ...base, kind: 'swap', subtype: 'swap',
+      label: `Confirmed swap — swapped ${outText} for ${inText} via ${source}`,
+      evidence: `Indexer-confirmed token-to-token swap: ${outText} out, ${inText} in, routed via ${source}. Direction is named by legs, not forced into buy/sell.` + gradeNote };
+  }
+  if (/LIQUIDITY/.test(type)) {
+    const removing = /REMOVE|DECREASE|WITHDRAW|EXIT|BURN_LIQUIDITY/.test(type);
+    const adding = /ADD|INCREASE|DEPOSIT|CREATE/.test(type);
+    if (!removing && !adding) return null;
+    if (!legs.out.length && !legs.inn.length) return null;
+    const outText = legs.out.length ? legs.out.map(assetLabel).join(' + ') : 'none';
+    const inText = legs.inn.length ? legs.inn.map(assetLabel).join(' + ') : 'none';
+    return { ...base, kind: 'liquidity',
+      subtype: removing ? 'liquidity-remove-indexed' : 'liquidity-add-indexed',
+      label: removing ? 'Liquidity removed (indexed)' : 'Liquidity added (indexed)',
+      evidence: `Indexer typed this ${type} via ${source}: out ${outText}; in ${inText}. ` +
+        (removing ? 'Confirmed pool-liquidity removal, not liquidity-ish inference.'
+          : 'Confirmed pool-liquidity addition.') + gradeNote };
+  }
+  if (type === 'TRANSFER') {
+    if (legs.out.length && !legs.inn.length) {
+      return { ...base, kind: 'transfer', subtype: 'transfer',
+        label: 'Transfer out / distribution (indexed)',
+        evidence: `Indexer typed this TRANSFER: sent ${legs.out.map(assetLabel).join(' + ')} with no asset received back. This is NOT a sale — could be treasury, another wallet, liquidity or burn.` + gradeNote };
+    }
+    if (legs.inn.length && !legs.out.length) {
+      return { ...base, kind: 'receive', subtype: 'receive',
+        label: 'Receive (indexed)',
+        evidence: `Indexer typed this TRANSFER: received ${legs.inn.map(assetLabel).join(' + ')} with no matching payment in this tx.` + gradeNote };
+    }
+    return null;
+  }
+  if (type === 'BURN' && legs.out.length && !legs.inn.length) {
+    return { ...base, kind: 'burn', subtype: 'burn', label: 'Burn (indexed)',
+      evidence: `Indexer typed this BURN: destroyed ${legs.out.map(assetLabel).join(' + ')}; nothing received back. Supply-reducing, not a sale.` + gradeNote };
+  }
+  return null; // UNKNOWN / unrecognised: caller infers from parsed RPC
+}
+function evidenceGradeLabel(cls) {
+  if (!cls) return 'unknown grade';
+  if (cls.evidenceGrade === 'indexed-confirmed') return 'indexed-confirmed';
+  if (cls.kind === 'unknown') return 'unclassified';
+  return 'inferred';
+}
+/* Trim an enhanced tx before caching: keep only classification fields,
+   drop instructions/account noise so localStorage stays small. */
+function trimEnhancedTx(item) {
+  const tx = normalizeEnhancedTx(item);
+  if (!tx || !tx.signature) return null;
+  return { signature: tx.signature, type: tx.type, source: tx.source,
+    fee: tx.fee, feePayer: tx.feePayer, timestamp: tx.timestamp,
+    nativeTransfers: tx.nativeTransfers, tokenTransfers: tx.tokenTransfers,
+    accountData: tx.accountData, events: tx.events };
+}
+function mergeEnhancedCache(cache, items, cap, nowMs) {
+  const limit = Number.isFinite(cap) && cap > 0 ? cap : ENHANCED_TX_CACHE_CAP;
+  const next = { ...(cache && typeof cache === 'object' ? cache : {}) };
+  (items || []).forEach((item) => {
+    const trimmed = trimEnhancedTx(item);
+    if (trimmed) next[trimmed.signature] = { at: nowMs || Date.now(), tx: trimmed };
+  });
+  const keys = Object.keys(next).sort((a, b) =>
+    ((next[a] && next[a].at) || 0) - ((next[b] && next[b].at) || 0));
+  while (keys.length > limit) delete next[keys.shift()];
+  return next;
+}
+function readEnhancedCache() {
+  try {
+    if (typeof localStorage === 'undefined') return {};
+    const parsed = JSON.parse(localStorage.getItem(ENHANCED_TX_CACHE_KEY));
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch { return {}; }
+}
+function writeEnhancedCache(cache) {
+  try {
+    if (typeof localStorage !== 'undefined')
+      localStorage.setItem(ENHANCED_TX_CACHE_KEY, JSON.stringify(cache));
+  } catch { /* full/blocked: classification still works this session */ }
+}
+/* Batch-fetch enhanced parses for up to ENHANCED_TX_BATCH_CAP signatures
+   in ONE proxy call (100 Helius credits/request — batching is the whole
+   point). Cached signatures never re-fetch. Any failure returns what the
+   cache had with available=false; callers fall back to inferred labels
+   and must not claim confirmed anything. */
+async function fetchEnhancedTransactions(signatures) {
+  const wanted = [...new Set((signatures || []).filter(isValidSignature))]
+    .slice(0, ENHANCED_TX_BATCH_CAP);
+  const cache = readEnhancedCache();
+  const bySignature = new Map();
+  wanted.forEach((sig) => {
+    if (cache[sig] && cache[sig].tx) bySignature.set(sig, cache[sig].tx);
+  });
+  const missing = wanted.filter((sig) => !bySignature.has(sig));
+  if (!missing.length)
+    return { bySignature, available: true, fetched: 0, cached: wanted.length };
+  try {
+    const res = await fetch(ENHANCED_TX_PROXY_URL, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ transactions: missing }),
+    });
+    const json = await res.json().catch(() => null);
+    if (!res.ok || !Array.isArray(json))
+      return { bySignature, available: false, fetched: 0,
+        cached: bySignature.size,
+        error: (json && json.error && json.error.message) ||
+          ('enhanced-tx HTTP ' + res.status) };
+    const nextCache = mergeEnhancedCache(cache, json);
+    writeEnhancedCache(nextCache);
+    json.forEach((item) => {
+      const trimmed = trimEnhancedTx(item);
+      if (trimmed) bySignature.set(trimmed.signature, trimmed);
+    });
+    return { bySignature, available: true, fetched: missing.length,
+      cached: wanted.length - missing.length };
+  } catch (e) {
+    return { bySignature, available: false, fetched: 0,
+      cached: bySignature.size, error: e && e.message ? e.message : 'unreachable' };
+  }
+}
+/* Classify a signature list for one wallet: enhanced batch first, then
+   parsed-RPC inference per signature the indexer could not prove.
+   Returns [{...sig, cls}] in input order. */
+async function classifyWalletSignatures(wallet, sigs) {
+  const list = (sigs || []).slice(0, ENHANCED_TX_BATCH_CAP);
+  const enhanced = await fetchEnhancedTransactions(list.map((s) => s.signature));
+  const classified = [];
+  for (const s of list) {
+    let cls = enhanced.bySignature.has(s.signature)
+      ? classifyEnhancedTx(enhanced.bySignature.get(s.signature), wallet) : null;
+    if (!cls) {
+      cls = { kind: 'unknown', label: 'Not classified',
+        evidenceGrade: 'unknown',
+        evidence: 'Parsed transaction unavailable (RPC limit).' };
+      try {
+        const tx = await rpc('getTransaction', [s.signature,
+          { encoding: 'jsonParsed', maxSupportedTransactionVersion: 0 }],
+          { cacheMs: 3600000 });
+        cls = classifyTx(tx, wallet);
+      } catch { /* keep honest unknown */ }
+    }
+    classified.push({ ...s, cls });
+  }
+  return { classified, enhancedAvailable: enhanced.available,
+    enhancedFetched: enhanced.fetched, enhancedCached: enhanced.cached };
 }
 
 function activityScore(sigs) {
@@ -1564,17 +1927,11 @@ async function scanWallet(rawAddr, rawLabel, rawBsc) {
     }
     holdings.sort((a, b) => b.amount - a.amount);
 
-    // Classify up to 6 most recent transactions with parsed evidence
-    const classified = [];
-    for (const s of sigs.slice(0, 6)) {
-      let cls = { kind: 'unknown', label: 'Not classified', evidence: 'Parsed transaction unavailable (RPC limit).' };
-      try {
-        const tx = await rpc('getTransaction', [s.signature,
-          { encoding: 'jsonParsed', maxSupportedTransactionVersion: 0 }], { cacheMs: 3600000 });
-        cls = classifyTx(tx, wallet);
-      } catch { /* keep honest unknown */ }
-      classified.push({ ...s, cls });
-    }
+    // Classify up to 6 most recent transactions: ONE batched Helius
+    // Enhanced call (Phase 9) for indexer-confirmed labels, parsed-RPC
+    // inference only where the indexer cannot prove the tx.
+    const { classified, enhancedAvailable } =
+      await classifyWalletSignatures(wallet, sigs.slice(0, 6));
     const act = activityScore(sigs);
     const reputation = devReputation({ activity: act, classified, holdingsCount: holdings.length, sol });
     // Cross-chain (roadmap #7): live BSC balance/nonce, labelled failure.
@@ -1585,14 +1942,18 @@ async function scanWallet(rawAddr, rawLabel, rawBsc) {
     }
     const displayName = label || short(wallet);
     const swaps = classified.filter((c) => c.cls.kind === 'swap' && c.cls.subtype !== 'buy');
+    const confirmedSwaps = swaps.filter((c) => c.cls.evidenceGrade === 'indexed-confirmed');
     const buys = classified.filter((c) => c.cls.kind === 'swap' && c.cls.subtype === 'buy');
     const transfers = classified.filter((c) => c.cls.kind === 'transfer');
 
     if (act.revivalGapDays) Alerts.push('critical', `${displayName}: dormant wallet just woke up`,
       `First activity after ~${act.revivalGapDays} days of silence, ${timeAgo(act.last)}. A rich dev moving again can precede a relaunch or an exit.`,
       solscanAccount(wallet));
-    if (swaps.length) Alerts.push('warning', `${displayName}: swap-like sell evidence`,
-      `${swaps.length} of the last ${classified.length} transactions show tokens out + asset in. Check evidence before acting.`,
+    if (swaps.length) Alerts.push('warning',
+      confirmedSwaps.length
+        ? `${displayName}: confirmed swap sell evidence`
+        : `${displayName}: swap-like sell evidence`,
+      `${swaps.length} of the last ${classified.length} transactions are sells (${confirmedSwaps.length} indexer-confirmed, ${swaps.length - confirmedSwaps.length} inferred swap-like). Check evidence before acting.`,
       solscanTx(swaps[0].signature));
     if (transfers.length >= 2) Alerts.push('warning', `${displayName}: repeated distributions`,
       `${transfers.length} recent transfers out with nothing received back — possible exit preparation, not confirmed sales.`,
@@ -1604,7 +1965,7 @@ async function scanWallet(rawAddr, rawLabel, rawBsc) {
     MemoryStore.addNote('Watcher',
       `${displayName}: ${fmtNum(sol, 4)} SOL, ${holdings.length} token holding(s), activity ${act.score}/100 (${act.verdict}), last tx ${act.last ? timeAgo(act.last) : 'none found'}.`, wallet);
     MemoryStore.addNote('Risk',
-      swaps.length ? `${displayName} shows ${swaps.length} swap-like transaction(s) in the last ${classified.length} — sell evidence present.`
+      swaps.length ? `${displayName} shows ${swaps.length} sell transaction(s) in the last ${classified.length} (${confirmedSwaps.length} indexer-confirmed, ${swaps.length - confirmedSwaps.length} inferred) — sell evidence present.`
         : transfers.length ? `${displayName} shows ${transfers.length} transfer(s) out, no confirmed swap in the last ${classified.length}. Distribution ≠ sale.`
         : `${displayName}: no sell or distribution evidence in the last ${classified.length} transactions.`, wallet);
     if (prev && prev.sol !== undefined) {
@@ -1623,6 +1984,8 @@ async function scanWallet(rawAddr, rawLabel, rawBsc) {
       lastTxAt: act.last,
       recentEvents: classified.filter((c) => c.blockTime).map((c) => ({
         at: c.blockTime, kind: c.cls.kind, subtype: c.cls.subtype || null, signature: c.signature,
+        label: c.cls.label || null, evidenceGrade: evidenceGradeLabel(c.cls),
+        source: c.cls.source || null,
         tokenIn: c.cls.tokenIn || [], tokenOut: c.cls.tokenOut || [] })) });
     const coord = renderCoordinated();
     if (coord && coord.clusters.length) {
@@ -1636,6 +1999,7 @@ async function scanWallet(rawAddr, rawLabel, rawBsc) {
     Watchlist.add('wallet', wallet, label, bscAddress);
     $('#statScans').textContent = MemoryStore.scanCount();
     lastWalletReport = { wallet, label: displayName, sol, holdings, activity: act, classified,
+      enhancedAvailable,
       reputation, bsc, bscError, scannedAt: new Date().toISOString() };
 
     box.innerHTML = `
@@ -1655,8 +2019,8 @@ async function scanWallet(rawAddr, rawLabel, rawBsc) {
         <div class="card"><label>Success rate</label><div class="big">${Math.round(act.success * 100)}%</div><small>last ${sigs.length} txs</small></div>
         <div class="card"><label>Token holdings</label><div class="big">${holdings.length}</div><small>non-zero token accounts</small></div>
         <div class="card"><label>Sell evidence (last ${classified.length})</label>
-          <div class="big ${swaps.length ? 'bad' : 'good'}">${swaps.length} swap-like</div>
-          <small>${transfers.length} transfer-out · ${buys.length} buy · ${classified.filter((c) => c.cls.kind === 'burn').length} burn · ${classified.filter((c) => c.cls.kind === 'liquidity').length} liquidity-ish</small></div>
+          <div class="big ${swaps.length ? 'bad' : 'good'}">${confirmedSwaps.length} confirmed · ${swaps.length - confirmedSwaps.length} swap-like</div>
+          <small>${transfers.length} transfer-out · ${buys.length} buy · ${classified.filter((c) => c.cls.kind === 'burn').length} burn · ${classified.filter((c) => c.cls.kind === 'liquidity').length} liquidity</small></div>
       </div>
       <h3>Dev reputation heuristic <span class="muted">(roadmap #1 · launch history in module #1)</span></h3>
       <div class="risk-wrap">
@@ -1683,11 +2047,15 @@ async function scanWallet(rawAddr, rawLabel, rawBsc) {
       BSC token holdings/transfers need an indexer — Phase 3.</p>`
         : `<div class="empty">BSC lookup failed (${esc(bscError || 'unreachable')}). Balance not estimated.
           <a href="${esc(bscscanAccount(bscAddress))}" target="_blank" rel="noopener">Check on BscScan ↗</a></div>`}` : ''}
-      <h3>Classified recent transactions <span class="muted">(parsed balance evidence)</span></h3>
+      <h3>Classified recent transactions <span class="muted">(Phase 9 evidence grades)</span></h3>
+      <p class="hint"><strong>Indexed-confirmed</strong> = Helius indexer typed the transaction (SWAP / liquidity / transfer) with this wallet's legs — only these may say "Confirmed swap".
+      <strong>Inferred</strong> = balance-delta evidence from parsed RPC data — sell-shaped is labelled swap-like, never confirmed.
+      ${enhancedAvailable ? 'Enhanced batch answered this scan (cached per signature on this device).' : 'Enhanced indexer unavailable this scan, so every label below is inferred — nothing is claimed confirmed.'}
+      A transfer is not a sale in either grade.</p>
       ${classified.length ? `<table><thead><tr><th>When</th><th>Classification</th><th>Evidence</th></tr></thead>
         <tbody>${classified.map((c) => `<tr>
           <td>${esc(timeAgo(c.blockTime))}<br><small class="muted">${esc(fmtDate(c.blockTime))}</small></td>
-          <td><span class="badge ${esc(c.cls.kind)}">${esc(c.cls.label)}</span><br><small class="muted">confidence ${esc(c.cls.confidence || '—')}</small><br>
+          <td><span class="badge ${esc(c.cls.kind)}">${esc(c.cls.label)}</span><br><small class="muted">${esc(evidenceGradeLabel(c.cls))} · confidence ${esc(c.cls.confidence || '—')}</small><br>
             <a class="mono" href="${esc(solscanTx(c.signature))}" target="_blank" rel="noopener">${esc(short(c.signature))} ↗</a></td>
           <td>${esc(c.cls.evidence)}</td></tr>`).join('')}</tbody></table>`
         : '<div class="empty">No transactions found for this wallet.</div>'}
@@ -1994,7 +2362,10 @@ function smartMoneyOverlap({ mint, watchItems, scans, rc }) {
       topHolderPct: owners.has(w.address) ? owners.get(w.address) : null,
       isCreator: !!(rc && rc.creator === w.address),
       recentBuys: buys.length, recentSells: sells.length,
+      confirmedBuys: buys.filter((e) => e.evidenceGrade === 'indexed-confirmed').length,
+      confirmedSells: sells.filter((e) => e.evidenceGrade === 'indexed-confirmed').length,
       buySigs: buys.map((e) => e.signature).filter(Boolean),
+      sellSigs: sells.map((e) => e.signature).filter(Boolean),
       scannedAt: s.at || null };
   });
   const hits = rows.filter((r) => r.topHolderPct !== null || r.isCreator ||
@@ -2039,6 +2410,23 @@ function dumpReplayTimeline({ mint, dex, earliest, sigs, alerts, scans }) {
     title: `Last SOLWATCH scan: risk ${s.risk ?? '—'}/100`,
     detail: `Top-10 ${s.top10 !== undefined ? s.top10.toFixed(1) + '%' : 'unknown'} · holders ${s.totalHolders ?? 'unknown'}.`,
     url: solscanToken(mint) });
+  Object.values(scans || {}).forEach((scan) => {
+    ((scan && scan.recentEvents) || []).forEach((e) => {
+      if (!e || !e.at) return;
+      const touchesMint = [...(e.tokenIn || []), ...(e.tokenOut || [])]
+        .some((t) => t.mint === mint);
+      if (!touchesMint) return;
+      events.push({ at: e.at, kind: 'wallet',
+        title: e.label || (e.kind === 'swap' ? 'Watched-wallet swap evidence'
+          : 'Watched-wallet ' + (e.kind || 'activity')),
+        detail: `Evidence grade: ${e.evidenceGrade || 'inferred'}` +
+          (e.evidenceGrade === 'indexed-confirmed'
+            ? ' — Helius indexer typed this transaction.'
+            : ' — balance-delta inference, not indexer-confirmed.') +
+          ' Stored from a wallet scan on this device.',
+        url: e.signature ? solscanTx(e.signature) : null });
+    });
+  });
   (sigs || []).slice(0, 5).forEach((x) => { if (x.blockTime)
     events.push({ at: x.blockTime, kind: 'tx', title: 'Recent mint activity',
       detail: x.err ? 'Failed transaction touching mint.' : 'Successful transaction touching mint.',
@@ -2053,7 +2441,7 @@ function dumpReplayTimeline({ mint, dex, earliest, sigs, alerts, scans }) {
 /* #10 AI Analyst with receipts (rule-based): answers ONLY from evidence
    lines built from live scan data; every line carries a receipt link.
    Explicitly not an LLM and never free-form facts. */
-function analystEvidence({ mint, symbol, risk, mintInfo, dex, rc, lock, insider, launchpad }) {
+function analystEvidence({ mint, symbol, risk, mintInfo, dex, rc, lock, insider, launchpad, scans }) {
   const lines = [];
   const add = (topic, claim, url) => lines.push({ topic, claim, url });
   if (risk) add('risk', `${symbol} observed-risk ${risk.total}/100 (${risk.category}, confidence ${risk.confidence}). Not a rug probability.`, solscanToken(mint));
@@ -2065,13 +2453,29 @@ function analystEvidence({ mint, symbol, risk, mintInfo, dex, rc, lock, insider,
   if (rc && Array.isArray(rc.risks) && rc.risks.length)
     add('risk', 'RugCheck risks: ' + rc.risks.map((r) => `${r.name} (${r.level})`).join('; ') + '.', rugcheckUrl(mint));
   if (launchpad) add('launchpad', launchpad.verdict, rugcheckUrl(mint));
+  const walletEvents = Object.values(scans || {})
+    .flatMap((scan) => ((scan && scan.recentEvents) || []))
+    .filter((e) => e && [...(e.tokenIn || []), ...(e.tokenOut || [])]
+      .some((t) => t.mint === mint) && e.kind === 'swap');
+  const confirmed = walletEvents.filter((e) =>
+    e.evidenceGrade === 'indexed-confirmed');
+  const inferred = walletEvents.filter((e) =>
+    e.evidenceGrade !== 'indexed-confirmed');
+  add('swap-evidence',
+    walletEvents.length
+      ? `Stored watched-wallet swap evidence for ${symbol}: ${confirmed.length} indexer-confirmed (Helius typed SWAP with wallet legs), ${inferred.length} inferred swap-like (balance deltas only). Confirmed and inferred are never merged into one claim; a transfer is not a sale in either grade.`
+      : `No stored watched-wallet swap evidence for ${symbol} on this device yet. Grade rule: "Confirmed swap" requires the Helius indexer to type a transaction SWAP with the wallet's legs; balance-delta evidence alone stays "swap-like" (inferred), and a transfer is never a sale.`,
+    confirmed.length && confirmed[0].signature
+      ? solscanTx(confirmed[0].signature) : solscanToken(mint));
   return lines;
 }
 function analystAnswer(question, lines) {
   const q = String(question || '').toLowerCase();
-  const topics = /lock|unlock|liquidity|pool/.test(q) ? ['lock', 'liquidity']
+  const topics = /swap|sold|sell|selling|confirmed|evidence grade|dump/.test(q)
+      ? ['swap-evidence', 'authority', 'holders']
+    : /lock|unlock|liquidity|pool/.test(q) ? ['lock', 'liquidity']
     : /holder|insider|bundle|whale|concentrat/.test(q) ? ['holders']
-    : /dev|creator|authorit|mint|freeze/.test(q) ? ['authority', 'holders']
+    : /dev|creator|authorit|mint|freeze/.test(q) ? ['authority', 'holders', 'swap-evidence']
     : /launch|graduat|pump|curve|migrat/.test(q) ? ['launchpad']
     : /risk|safe|danger|why/.test(q)
       ? ['risk', 'authority', 'liquidity', 'lock', 'holders']
@@ -2632,8 +3036,11 @@ function liveWalletEvent({ wallet, label, sig, cls } = {}) {
     subject: wallet, evidenceUrl: solscanTx(sig.signature),
     signature: sig.signature, at: sig.blockTime || null };
   if (cls.kind === 'swap' && cls.subtype !== 'buy') {
+    const confirmed = cls.evidenceGrade === 'indexed-confirmed';
     return { ...base, severity: 'warning',
-      title: `${name}: swap-like sell evidence (Live Watch)`,
+      title: confirmed
+        ? `${name}: confirmed swap sell (Live Watch)`
+        : `${name}: swap-like sell evidence (Live Watch)`,
       detail: `${cls.label}. ${cls.evidence} New transaction since the last Live Watch check — verify on Solscan before acting.` };
   }
   if (cls.kind === 'transfer') {
@@ -2642,9 +3049,14 @@ function liveWalletEvent({ wallet, label, sig, cls } = {}) {
       detail: `${cls.label}. ${cls.evidence} A transfer is not a confirmed sale — it can be treasury, another wallet, liquidity or burn.` };
   }
   if (cls.kind === 'liquidity' && /remove/.test(cls.subtype || '')) {
+    const confirmed = cls.evidenceGrade === 'indexed-confirmed';
     return { ...base, severity: 'warning',
-      title: `${name}: liquidity-ish removal (Live Watch)`,
-      detail: `${cls.label}. ${cls.evidence} Labelled liquidity-ish, not a confirmed pool withdrawal.` };
+      title: confirmed
+        ? `${name}: liquidity removed, indexed (Live Watch)`
+        : `${name}: liquidity-ish removal (Live Watch)`,
+      detail: `${cls.label}. ${cls.evidence}` +
+        (confirmed ? ' Indexer-confirmed pool-liquidity removal.'
+          : ' Labelled liquidity-ish (inferred), not a confirmed pool withdrawal.') };
   }
   return null;
 }
@@ -2683,6 +3095,7 @@ const ANALYST_CAPABILITIES = [
   '“What changed?” — holder-snapshot diff + score/liquidity deltas vs your last scan',
   '“Who are the insiders / biggest holders?” — top holders, insider flags, graph summary',
   '“Lock / liquidity?”, “Dev / creator / authority?”, “Launchpad / graduation?”',
+  '“Did the dev sell / is it a confirmed swap?” — indexer-confirmed vs inferred swap-like grades from stored wallet scans',
 ];
 function extractAnalystAddresses(question) {
   const found = String(question || '').match(/[1-9A-HJ-NP-Za-km-z]{32,44}/g) || [];
@@ -2702,7 +3115,7 @@ function parseAnalystIntent(question, fallbackMint, compareMint) {
     return { type: 'changed', mint };
   if (/insider|biggest holder|largest holder|top holder|who holds|whale/.test(q))
     return { type: 'insiders', mint };
-  if (/lock|unlock|liquidity|pool|holder|concentrat|dev|creator|authorit|mint|freeze|launch|graduat|pump|curve|migrat|risk|safe|danger|why/.test(q))
+  if (/lock|unlock|liquidity|pool|holder|concentrat|dev|creator|authorit|mint|freeze|launch|graduat|pump|curve|migrat|risk|safe|danger|why|swap|sold|sell|confirmed|dump/.test(q))
     return { type: 'topic', mint };
   return { type: 'unknown', mint };
 }
@@ -3104,11 +3517,13 @@ const LiveWatch = {
       n.onclick = () => { window.focus(); showView('alerts'); n.close(); };
     } catch { /* notification is best-effort; alerts feed already has it */ }
   },
-  async checkWallet(item, state, events) {
+  async checkWallet(item, state, events, prefetched) {
     const wallet = item.address;
     const label = item.label || short(wallet);
-    const sigs = await rpc('getSignaturesForAddress', [wallet, { limit: 8 }],
-      { cacheMs: 0 });
+    const sigs = prefetched && prefetched.sigs !== undefined
+      ? prefetched.sigs
+      : await rpc('getSignaturesForAddress', [wallet, { limit: 8 }],
+        { cacheMs: 0 });
     const list = Array.isArray(sigs) ? sigs : [];
     if (!state.baselineWallets.includes(wallet)) {
       list.forEach((s) => {
@@ -3128,15 +3543,21 @@ const LiveWatch = {
         gapDays: act.revivalGapDays });
       if (revival) events.push(revival);
     }
+    const enhancedBySig = prefetched && prefetched.enhancedBySig;
     for (const sig of toClassify.slice().reverse()) {
-      let cls = { kind: 'unknown', label: 'Not classified',
-        evidence: 'Parsed transaction unavailable (RPC limit).' };
-      try {
-        const tx = await rpc('getTransaction', [sig.signature,
-          { encoding: 'jsonParsed', maxSupportedTransactionVersion: 0 }],
-          { cacheMs: 3600000 });
-        cls = classifyTx(tx, wallet);
-      } catch { /* honest unknown; signature still marked seen below */ }
+      let cls = enhancedBySig && enhancedBySig.has(sig.signature)
+        ? classifyEnhancedTx(enhancedBySig.get(sig.signature), wallet) : null;
+      if (!cls) {
+        cls = { kind: 'unknown', label: 'Not classified',
+          evidenceGrade: 'unknown',
+          evidence: 'Parsed transaction unavailable (RPC limit).' };
+        try {
+          const tx = await rpc('getTransaction', [sig.signature,
+            { encoding: 'jsonParsed', maxSupportedTransactionVersion: 0 }],
+            { cacheMs: 3600000 });
+          cls = classifyTx(tx, wallet);
+        } catch { /* honest unknown; signature still marked seen below */ }
+      }
       const event = liveWalletEvent({ wallet, label, sig, cls });
       if (event) events.push(event);
     }
@@ -3197,10 +3618,46 @@ const LiveWatch = {
     const errors = [];
     let baselined = 0, examined = 0, skipped = 0;
     try {
+      // Phase 9 credit discipline: Enhanced costs 100 credits per
+      // REQUEST, so collect every wallet's fresh signatures first and
+      // parse them in ONE batch (max 10) per cycle. Signatures beyond
+      // the batch, or an unavailable indexer, fall back to inferred
+      // balance-delta labels — never claimed confirmed.
+      const prefetched = new Map();
+      const enhancedWanted = [];
+      for (const item of wallets) {
+        try {
+          const sigs = await rpc('getSignaturesForAddress',
+            [item.address, { limit: 8 }], { cacheMs: 0 });
+          const list = Array.isArray(sigs) ? sigs : [];
+          prefetched.set(item.address, { sigs: list });
+          if (state.baselineWallets.includes(item.address)) {
+            list.filter((sg) => !state.seen.includes(
+              liveEventKey(item.address, sg.signature, 'seen')))
+              .slice(0, LIVE_WATCH_MAX_CLASSIFY_PER_WALLET)
+              .forEach((sg) => {
+                if (enhancedWanted.length < ENHANCED_TX_BATCH_CAP &&
+                    !enhancedWanted.includes(sg.signature))
+                  enhancedWanted.push(sg.signature);
+              });
+          }
+        } catch (e) {
+          prefetched.set(item.address, { error: e });
+        }
+        await sleep(250);
+      }
+      let enhancedBySig = new Map();
+      if (enhancedWanted.length) {
+        const enhanced = await fetchEnhancedTransactions(enhancedWanted);
+        enhancedBySig = enhanced.bySignature;
+      }
+      prefetched.forEach((entry) => { entry.enhancedBySig = enhancedBySig; });
       for (const item of [...wallets, ...tokens]) {
         try {
+          const pre = item.kind === 'wallet' ? prefetched.get(item.address) : null;
+          if (pre && pre.error) throw pre.error;
           const result = item.kind === 'wallet'
-            ? await this.checkWallet(item, state, events)
+            ? await this.checkWallet(item, state, events, pre)
             : await this.checkToken(item, state, events);
           if (result.baselined) baselined++;
           examined += result.examined || 0;
@@ -3639,7 +4096,8 @@ async function runAnalystModule(addr, out) {
   }
   const lines = analystEvidence({ mint, symbol: data.symbol, risk: data.risk,
     mintInfo: data.mintInfo, dex: data.dex, rc: data.rc, lock: data.lock,
-    insider: data.insider, launchpad: data.launchpad });
+    insider: data.insider, launchpad: data.launchpad,
+    scans: MemoryStore.read().scans });
   const ans = analystAnswer(question, lines);
   out.innerHTML = `<p class="hint">${esc(ans.verdict)}</p>` + analystLinesHtml(ans.lines);
 }
@@ -4342,7 +4800,7 @@ const ROADMAP_MODULES = [
   {
     id: 'dev-reputation', number: 1, title: 'Dev Reputation Score',
     status: 'partial', statusLabel: 'Partial · heuristic runs live',
-    phase: 'Phase 7 bounded launch history live → indexed sell-speed/holder outcomes next',
+    phase: 'Phase 9 indexed-confirmed sell evidence + Phase 7 launch history live → sell-speed/holder outcomes next',
     summary: 'Caution score from observed behaviour plus a bounded launch-history sample (DAS creator/authority, DexScreener outcomes).',
     does: 'Scores how cautiously to treat a dev wallet. The full version will show past launches, collapses, sell speed and holder outcomes so a serial rugger is flagged when a new coin is pasted.',
     dataSource: 'Parsed recent wallet transactions plus Helius DAS getAssetsByCreator/getAssetsByAuthority through the SOLWATCH proxy (latest 20 assets per lookup, fungible outcomes DexScreener-checked in batch), with a bounded parsed-transaction mint-creation fallback if DAS is unavailable.',
@@ -4378,8 +4836,8 @@ const ROADMAP_MODULES = [
     phase: 'Phase 4 basic live → derived PnL set next',
     summary: 'Proven wallets buying while a dev distributes — a signal clash worth alerting.',
     does: 'Compares recent buyers of a scanned token with wallets that have proven trading records, and flags overlap when smart money accumulates while developer-linked wallets distribute.',
-    dataSource: 'Your watched wallets vs RugCheck top holders/creator plus classified recent buys/sells of this mint from shared memory. Derived PnL smart set: Helius swap history later.',
-    liveNow: 'Runs live on this screen: paste a mint and SOLWATCH checks whether any of your watched wallets are top holders, the RugCheck creator field, or recent classified buyers/sellers of this mint, with tx receipts. Your list is user-chosen — not labelled proven smart money.',
+    dataSource: 'Your watched wallets vs RugCheck top holders/creator plus classified recent buys/sells of this mint from shared memory, split indexer-confirmed (Phase 9 Helius SWAP typing) vs inferred swap-like. Derived PnL smart set: indexed swap history later.',
+    liveNow: 'Runs live on this screen: paste a mint and SOLWATCH checks whether any of your watched wallets are top holders, the RugCheck creator field, or recent classified buyers/sellers of this mint, with tx receipts and confirmed-vs-inferred counts. Your list is user-chosen — not labelled proven smart money.',
     unlocks: 'A derived win-record set needs indexed swap history and careful PnL derivation (multi-hop, partial exits) before any wallet is called proven.',
     action: { view: 'wallet', label: 'Manage watched wallets →' },
   },
@@ -4430,10 +4888,10 @@ const ROADMAP_MODULES = [
   {
     id: 'dump-replay', number: 9, title: 'Dump replay',
     status: 'partial', statusLabel: 'Partial · evidence replay + real price context live',
-    phase: 'Phase 5 GeckoTerminal price alignment live → point-in-time backtest next',
+    phase: 'Phase 9 indexed wallet-event grades + Phase 5 price alignment live → point-in-time backtest next',
     summary: 'Replay a past rug minute by minute as warnings would have fired.',
     does: 'Reconstructs a historical token collapse in timestamp order and shows which SOLWATCH warnings would have fired using only information available at each moment.',
-    dataSource: 'Pool creation, earliest reached mint tx, DexScreener price windows, stored SOLWATCH alerts/scans, recent mint signatures, plus GeckoTerminal public hourly OHLCV (no key, last 48 candles) for the deepest pool.',
+    dataSource: 'Pool creation, earliest reached mint tx, DexScreener price windows, stored SOLWATCH alerts/scans incl. watched-wallet events with Phase 9 evidence grades (indexer-confirmed vs inferred), recent mint signatures, plus GeckoTerminal public hourly OHLCV (no key, last 48 candles) for the deepest pool.',
     liveNow: 'Runs live on this screen: timestamped evidence timeline with real GeckoTerminal hourly pool candles (sparkline, window change/range) and each event aligned to the latest candle close at-or-before it — no look-ahead. Events outside the 48h candle window show price UNKNOWN; if GeckoTerminal is unavailable/rate-limited the timeline is kept with an honest fallback label. Still a reconstruction, not a point-in-time backtest.',
     unlocks: 'True replay needs indexed history plus point-in-time state reconstruction without look-ahead bias.',
     action: { view: 'alerts', label: 'Open alerts & memory →' },
@@ -4441,10 +4899,10 @@ const ROADMAP_MODULES = [
   {
     id: 'ai-analyst', number: 10, title: 'AI Analyst with receipts',
     status: 'partial', statusLabel: 'Partial · receipts analyst live (rule-based, compare/changed/insiders)',
-    phase: 'Phase 6 compare + what-changed + insiders live → LLM over evidence store next',
+    phase: 'Phase 9 confirmed-vs-inferred swap answers + Phase 6 compare/changed/insiders live → LLM over evidence store next',
     summary: 'Ask why a coin is risky and get answers only from linked on-chain evidence.',
     does: 'Answers questions such as “Why is this coin risky?” or “What did the dev do in the last hour?” using SOLWATCH’s verified scan, alert and memory evidence, with transaction signatures attached to claims.',
-    dataSource: 'Live scan evidence only: risk factors, authorities, DexScreener liquidity, RugCheck lockers/insiders/holders/risks, launchpad stage — each line receipt-linked.',
+    dataSource: 'Live scan evidence only: risk factors, authorities, DexScreener liquidity, RugCheck lockers/insiders/holders/risks, launchpad stage, stored watched-wallet swap events split indexer-confirmed vs inferred — each line receipt-linked.',
     liveNow: 'Runs live on this screen: why risky, lock/liquidity, dev/creator, launchpad, plus Phase 6 “compare <mintA> vs <mintB>” (side-by-side factor rows, UNKNOWN never filled), “what changed?” (holder-snapshot diff + score/liquidity/holder deltas vs your last full scan, honest baseline if none), and “who are the insiders / biggest holders?” (top holders, insider flags, graph). Quick-question chips included. Rule-based, explicitly not an LLM; unknown questions get an honest list of what it can answer instead of a guess.',
     unlocks: 'A language model constrained to cite evidence IDs comes after the server evidence store; guardrail stays: no evidence, no claim.',
     action: { view: 'scan', label: 'Open in Scan →' },
@@ -4457,7 +4915,7 @@ const ROADMAP_MODULES = [
     does: 'Ranks watchlist tokens by their last SOLWATCH risk score so the position needing attention is always at the top. Unscanned tokens stay labelled unknown, never assumed safe.',
     dataSource: 'Watchlist tokens and their last on-device SOLWATCH risk scores. Later: scheduled live re-scans and optional user-entered position sizes, without wallet connection.',
     liveNow: 'Live now: scanned watchlist tokens are ranked riskiest-first with one-tap re-scan; unscanned tokens are shown as unknown. Phase 6 Live Watch (Watchlist tab) also re-scores watchlist tokens sequentially while the app stays open and alerts on crossing into High/Critical or a 15+ point jump — while-open only, not a 24/7 server.',
-    unlocks: 'Phase 8 backend Telegram alerts are built (Worker cron polling about every 2 minutes) and go live only after bot/KV setup verifies end to end — the Watchlist panel shows configured or not, honestly. Position-size weighting is not built yet.',
+    unlocks: 'Phase 8 backend Telegram alerts are live (Worker cron polling about every 2 minutes, registration verified; first movement alert pending a registered wallet transacting) with Phase 9 confirmed/inferred titles. Position-size weighting is not built yet.',
     action: { view: 'watchlist', label: 'Open Watchlist →' },
   },
   {
@@ -4561,13 +5019,7 @@ async function runModuleLive(m) {
       if (!isValidSolanaAddress(addr)) throw new Error('Paste a valid Solana wallet address first.');
       const bal = await rpc('getBalance', [addr]);
       const sigs = await rpc('getSignaturesForAddress', [addr, { limit: 20 }]).catch(() => []);
-      const classified = [];
-      for (const s of sigs.slice(0, 6)) {
-        let cls = { kind: 'unknown', label: 'Not classified', evidence: 'Parsed tx unavailable.' };
-        try { cls = classifyTx(await rpc('getTransaction', [s.signature,
-          { encoding: 'jsonParsed', maxSupportedTransactionVersion: 0 }], { cacheMs: 3600000 }), addr); } catch { /* honest */ }
-        classified.push({ ...s, cls });
-      }
+      const { classified } = await classifyWalletSignatures(addr, sigs.slice(0, 6));
       const act = activityScore(sigs);
       let holdingsCount = 0;
       try { const h = await rpc('getTokenAccountsByOwner', [addr,
@@ -4660,7 +5112,7 @@ async function runModuleLive(m) {
         ['Overlaps', String(overlap.hits.length), overlap.hits.length ? 'warn' : 'good', symbol],
         ['Creator', rc && rc.creator ? short(rc.creator) : '—', '', 'RugCheck attribution']]) +
         overlap.hits.map((r) => `<div class="watch-item"><div><strong>${esc(r.label)}</strong><br>
-          <small>${r.topHolderPct !== null ? 'top holder ' + r.topHolderPct.toFixed(2) + '% · ' : ''}${r.isCreator ? 'creator field · ' : ''}${r.recentBuys} recent buy(s), ${r.recentSells} sell(s) of this mint in classified scans</small></div>
+          <small>${r.topHolderPct !== null ? 'top holder ' + r.topHolderPct.toFixed(2) + '% · ' : ''}${r.isCreator ? 'creator field · ' : ''}${r.recentBuys} recent buy(s) (${r.confirmedBuys || 0} indexer-confirmed), ${r.recentSells} sell(s) (${r.confirmedSells || 0} indexer-confirmed) of this mint in classified scans</small></div>
           ${r.buySigs.length ? `<a class="btn ghost" href="${esc(solscanTx(r.buySigs[0]))}" target="_blank" rel="noopener">Buy tx ↗</a>` : ''}</div>`).join('') +
         `<p class="hint">${esc(overlap.verdict)}</p>`;
       return;
@@ -4902,6 +5354,10 @@ if (typeof module !== 'undefined' && module.exports) {
     extractEarlyBuys, earlyBuyerAnalysis, judgeAlertOutcome,
     LAUNCH_HISTORY_LIMIT, EARLY_BUYER_MAX_TOTAL_SIGS,
     EARLY_BUYER_MAX_AGE_DAYS, EARLY_BUYER_PARSED_CAP,
+    classifyEnhancedTx, normalizeEnhancedTx, enhancedWalletLegs,
+    evidenceGradeLabel, trimEnhancedTx, mergeEnhancedCache,
+    isValidSignature, enhancedSourceLabel,
+    ENHANCED_TX_BATCH_CAP, ENHANCED_TX_CACHE_CAP,
     telegramPanelState, watchWalletsPayload, isValidPairCodeInput,
     TELEGRAM_BOT_USERNAME, TELEGRAM_MAX_WALLETS,
     ROADMAP_MODULES, mekoToolCall, parseMekoResult };

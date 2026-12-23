@@ -12,10 +12,12 @@ with no fake data anywhere.
 
 ## Core honesty rules
 
-1. **Transfer ≠ sale.** A transaction is labelled *swap-like (sell evidence)* only when parsed
-   balance changes show tokens out **and** another asset in, in the same transaction.
-   Tokens out with nothing back = *transfer out / distribution* (treasury, another wallet,
-   liquidity, burn — unknown). Every classification shows its evidence and signature.
+1. **Transfer ≠ sale, and evidence is graded.** *Indexed-confirmed* means the Helius
+   indexer typed the transaction (`SWAP` / liquidity / `TRANSFER`) with the wallet's legs —
+   only then does SOLWATCH say **Confirmed swap** / **Liquidity removed (indexed)**.
+   *Inferred* means parsed balance changes show tokens out **and** another asset in —
+   labelled *swap-like*, never confirmed. Tokens out with nothing back = *transfer out /
+   distribution* in either grade. Every classification shows grade, evidence and signature.
 2. **Risk score ≠ rug probability.** The 0–100 score is observed risk with transparent
    per-factor weights and evidence. Unknown data scores neutral-mid and lowers confidence —
    it never silently scores zero.
@@ -131,6 +133,52 @@ Shipped now, on real public data only:
 - Tests: `node scripts/test-phase2.mjs` (26 checks: classification incl. burn/liquidity/
   buy-vs-sell/fee-only, creator candidates, coordinated clusters) +
   `node scripts/test-v15.mjs` (23 checks).
+
+## Phase 9 additions (23 Dec 2026 — indexed swap decoding, v2.3)
+
+Still **3 live, 9 partial, 0 planned** — Phase 9 deepens evidence quality
+inside existing modules (dev reputation, smart-money overlap, dump
+replay, analyst) and both alert paths; it does not inflate statuses.
+
+- **Indexer-confirmed vs inferred, everywhere:** wallet scans, module #1,
+  Live Watch and the Telegram backend first ask Helius Enhanced
+  Transactions (`POST /v0/transactions`, official docs: batch up to 100,
+  **100 credits per request**) through the proxy route
+  `POST /enhanced-tx`. Only when the indexer types a transaction `SWAP`
+  (or `ADD_LIQUIDITY` / `REMOVE_LIQUIDITY` / `TRANSFER` / `BURN`) **and**
+  the watched wallet's legs are visible does SOLWATCH say *Confirmed
+  swap — sold X for Y via SOURCE*, *Confirmed swap — bought…*,
+  *swapped X for Y* (token-to-token, legs named, not forced into
+  buy/sell), or *Liquidity removed/added (indexed)*. Direction is
+  relative to the watched wallet: non-quote out + SOL/USDC/USDT in =
+  sell, reverse = buy. Legs come from `events.swap`
+  (tokenInputs/tokenOutputs/nativeInput/nativeOutput), else net
+  `accountData` balance changes, else transfer lists with amounts left
+  unknown where units are undocumented — never invented.
+- **Fallback honesty:** indexer unavailable / `UNKNOWN` / unrecognised
+  type / no wallet legs → the previous balance-delta classifier runs
+  and labels stay *swap-like / liquidity-ish (inferred)*. A transfer is
+  not a sale in either grade. UI, alerts, coordinated check,
+  smart-money counts, dump-replay timeline and analyst swap answers all
+  split confirmed vs inferred counts instead of merging claims.
+- **Credit discipline (100/request is the design constraint):** app
+  batches max 10 signatures in one call (wallet scan 6, Live Watch one
+  batch across all wallets per cycle), caches trimmed parses per
+  signature in localStorage (cap 200; transactions are immutable), and
+  the backend batches one wallet's fresh signatures per call with a
+  4-batch/cycle cap, falling back to inference past the cap or on any
+  enhanced failure without breaking polling or seen-state. Helius marks
+  Enhanced Transactions legacy/maintenance (successor Parsed Events at
+  10 credits/request); the classifier also normalises the Parsed Events
+  envelope so a future proxy endpoint swap keeps labels identical.
+  Live verification of `/enhanced-tx` happens after deploy with a real
+  public signature; pre-deploy proof is docs-shaped fixtures in tests.
+- Housekeeping: service-worker shell cache v15, version label v2.3.
+  Tests: `node scripts/test-phase9.mjs` (44 checks: sell/buy/
+  token-to-token/liquidity/transfer/unknown fixtures, Parsed Events
+  envelope, cache trim/cap, Live Watch + backend titles, poll
+  enhanced-success and enhanced-failure fallback, proxy route
+  validation/caps/sanitized errors, UI labels). Full suite 331/331.
 
 ## Phase 8 additions (23 Dec 2026 — 24/7 backend alerts, v2.2, backend live)
 
