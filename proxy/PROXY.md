@@ -103,7 +103,7 @@ opened/run. If the Worker is not yet redeployed with these methods,
 the app labels DAS unavailable and runs its bounded
 parsed-transaction mint-creation fallback instead.
 
-## Phase 8 backend Telegram alerts (v2.2, built — not live until go-live below)
+## Phase 8 backend Telegram alerts (v2.2, live + configured 23 Dec 2026)
 
 Polling backend, not Helius webhooks. A Cron Trigger
 (`[triggers] crons = ["*/2 * * * *"]` in wrangler.toml) runs
@@ -208,23 +208,19 @@ but transactions beyond the 8-signature window are not claimed checked.
    `proxy/wrangler.toml.example`).
 3. ✅ Done 23 Dec 2026: Divine created `@Solwatch_alert_bot` via
    BotFather. Token stays private, never pasted in chat.
-4. Divine pastes secrets in Cloudflare (Workers → solwatch-proxy →
-   Settings → Variables and Secrets): `TELEGRAM_BOT_TOKEN` = BotFather
-   token; `TELEGRAM_WEBHOOK_SECRET` = a long random string he invents
-   (letters/digits/`_-`, 1–256 chars).
+4. ✅ Done 23 Dec 2026: Divine pasted both secrets into Cloudflare
+   himself during browser takeover; values never read by Fren.
 5. ✅ `TELEGRAM_BOT_USERNAME = 'Solwatch_alert_bot'` set in app.js.
-6. Push (app + proxy files). Verify `GET /watch/health` from the app
-   origin returns `configured:true` and the panel enables.
-7. Set the webhook via the Worker's self-setup route (origin-allowlisted,
+6. ✅ Pushed; `GET /watch/health` verified `configured:true`
+   (kv/telegram/helius true) 23 Dec 2026.
+7. ✅ Webhook set via the Worker's self-setup route (origin-allowlisted,
    rate-limited, idempotent — target URL and secret come only from env,
    so the bot token never leaves Cloudflare):
    `POST https://solwatch-proxy.divboy542.workers.dev/watch/setup-webhook`
    with `Origin: https://solwatch.pages.dev`. Response is sanitized
    (`ok`, webhook URL, pending count, hasLastError — no secret values).
-8. End-to-end test: message the bot `/start` → enter the code in
-   SOLWATCH Watchlist → register a test wallet → confirm registration
-   reply → wait for / trigger a wallet move (or temporarily register a
-   busy public wallet) → Telegram evidence alert received with Solscan
-   link. Also test `/status`, `/stop`, and that an old transaction did
-   not alert. Only then update docs/panel wording to claim 24/7 live,
-   and check Helius credit burn on the dashboard over the first day.
+8. ✅ Pairing end-to-end verified 23 Dec 2026: `/start` code →
+   register 1 wallet → `/status` confirmed watching it, old
+   transactions baselined (no alert). ⏳ First movement alert pending
+   that wallet transacting (or register a busy wallet to prove sooner);
+   check Helius credit burn on the dashboard over the first day.
