@@ -1,0 +1,12 @@
+# Copy to wrangler.toml (gitignored) and fill in. NO secrets in this file —
+# set the key with: wrangler secret put HELIUS_API_KEY
+name = "solwatch-helius-proxy"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+
+# Route on the same domain as the PWA (same-origin, no CORS):
+# routes = [{ pattern = "solwatch.example.com/api/helius", custom_domain = false }]
+
+[vars]
+# Comma-separated origins allowed to call the proxy:
+ALLOWED_ORIGINS = "https://solwatch.example.com"
