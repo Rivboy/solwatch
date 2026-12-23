@@ -81,3 +81,19 @@ are refused. Worker performs the MCP `initialize` handshake internally
 `https://mcp.mekodata.ai/mcp` with `Authorization: Bearer <secret>`.
 Missing secret → `500 Meko proxy not configured`; app then labels memory
 "local only" and keeps working from its on-device cache.
+
+
+## DAS launch-history methods (Phase 7, v2.1)
+
+The allowlist also forwards exactly two read-only Helius DAS methods —
+`getAssetsByCreator` and `getAssetsByAuthority` — used by module #1
+(dev launch history, latest 20 assets per lookup, fungible outcomes
+checked on DexScreener). They inherit the same origin check, per-IP
+rate limit, 64 KB body cap and no-batch rule as every other method.
+No other DAS surface is exposed: no `getAssetsByOwner`, `searchAssets`,
+group enumeration, or write methods, so the proxy cannot be used as a
+general DAS/Helius tunnel. DAS calls cost Helius credits per request;
+the app caches them 5 minutes and only runs them when module #1 is
+opened/run. If the Worker is not yet redeployed with these methods,
+the app labels DAS unavailable and runs its bounded
+parsed-transaction mint-creation fallback instead.

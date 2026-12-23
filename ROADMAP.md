@@ -14,9 +14,15 @@ price context; statuses unchanged 3/9/0) · **Phase 6 (23 Dec, v2.0)** =
 Live Watch while the app stays open (sequential watchlist re-checks,
 signature dedupe, browser notifications with permission — explicitly not a
 24/7 server), Analyst compare/what-changed/insiders, shareable PNG risk
-report card, bounded common-funder check; statuses unchanged 3/9/0.
-Remaining Phase 6+: server streaming/webhooks, Telegram, public track
-record, point-in-time backtesting.
+report card, bounded common-funder check; statuses unchanged 3/9/0 ·
+**Phase 7 (23 Dec, v2.1)** = dev launch history (DAS creator/authority
+via proxy + DexScreener outcomes, bounded fallback), launchpad truth
+(GeckoTerminal token pools + Pump.fun attempt, curve % only if the pad
+reports it), early-buyer sniper window for young tokens inside strict
+bounds, scoreboard auto-outcomes from Live Watch alert-time price/risk;
+statuses unchanged 3/9/0.
+Remaining: server streaming/webhooks, Telegram, public track record,
+point-in-time backtesting, sell-speed/holder outcomes per launch.
 
 ---
 
@@ -29,7 +35,13 @@ record, point-in-time backtesting.
   (funding graph, shared funders) without false accusations. Needs indexed history + confidence labels.
 - **Phase:** **v1.5 heuristic panel shipped** (behaviour in the latest classified transactions:
   swap-like sells, distributions, revival after silence, dormancy — explicitly *not* launch history).
-  Full launch-history reputation: Phase 2–3 (creator candidates now feed it).
+  **Phase 7 bounded launch history shipped (still partial):** DAS
+  `getAssetsByCreator`/`getAssetsByAuthority` via proxy (latest 20 per
+  lookup), fungible outcomes DexScreener-checked (still trading ≥$10k
+  liquidity / illiquid / no pair found — never "rugged"), max-20 caution
+  factor only with ≥3 checked launches, parsed-tx `initializeMint`
+  fallback labelled when DAS is unavailable. Sell-speed and holder
+  outcomes per launch remain future indexed-history work.
 
 ## 2. Bundle & sniper detection
 - **Idea:** Wallets that bought in the launch block / first seconds, funded from one source —
@@ -46,6 +58,12 @@ record, point-in-time backtesting.
   shape = UNKNOWN edges, verified null on BONK). Labelled pattern only, no bundler
   named, no bundle share or collusion claimed. Full same-funder bundle
   reconstruction: after indexed funding tracing + launch-tx decoding.
+  **Phase 7 early-buyer window shipped (still partial):** young tokens
+  only inside strict bounds (first tx reached, ≤300 total mint
+  signatures, first tx ≤14d old, earliest 20 txs parsed), signer-only
+  buy evidence (pool vaults excluded), top-1/top-5 early-buy share,
+  same-slot/60s clustering, still-top-holder overlap; old/busy tokens
+  refused with the bound stated.
 
 ## 3. Fresh-wallet cluster alarm
 - **Idea:** Many brand-new wallets suddenly holding a large combined % of supply =
@@ -113,9 +131,13 @@ record, point-in-time backtesting.
   dev wallet watch, post-migration pool data (DexScreener).
 - **Feasibility:** Feasible per-launchpad; each pad has its own account layout/API stability.
   Start with the largest pad only, labelled coverage.
-- **Phase:** **Phase 4 stage detection shipped (partial)** — RugCheck launchpad/
-  deploy fields + DexScreener pool types give pre-graduation / graduated /
-  no-evidence stage. No curve % invented (Pump.fun API refuses requests).
+- **Phase:** **Phase 4 stage detection + Phase 7 launchpad truth shipped
+  (partial)** — RugCheck launchpad/deploy fields + DexScreener pool types +
+  GeckoTerminal token pools (verified live) + one Pump.fun API attempt give
+  pre-graduation / graduated (incl. PumpSwap) / no-evidence / unknown stage,
+  pool counts per source, deepest reserve, oldest pool age. Curve % only if
+  Pump.fun itself returns a progress number (refused 404/530 on 23 Dec) —
+  otherwise UNKNOWN, never estimated.
 
 ## 9. Dump replay
 - **Idea:** Pick a past rug; watch the warning signs fire minute-by-minute in the order
@@ -161,9 +183,11 @@ record, point-in-time backtesting.
   from DexScreener/Helius history), precision/recall/lead-time computation.
 - **Feasibility:** Needs persistent server-side alert storage + an outcome definition fixed
   in advance. Publishing only wins would break the honesty rules — misses stay on the board.
-- **Phase:** **Phase 4 on-device scoreboard shipped (partial)** — stored alerts
-  judged vs later scans, false alarms kept, unresolved never counted as wins.
-  Public track record: Phase 5.
+- **Phase:** **Phase 4 on-device scoreboard + Phase 7 auto-outcomes shipped
+  (partial)** — Live Watch token alerts record price/risk/liquidity at alert
+  time; judged vs later scans as caught (risk ≥60 / price ≤−30% / liquidity
+  ≤−50%), possible false alarm (kept), or unresolved (never a win).
+  Public track record needs server-side alert storage.
 
 ---
 

@@ -1,5 +1,6 @@
 'use strict';
-/* SOLWATCH v2.0 (Phase 6 live watch; Phase 5 evidence depth; Phase 4 made
+/* SOLWATCH v2.1 (Phase 7 dev history + launchpad truth; Phase 6 live
+   watch; Phase 5 evidence depth; Phase 4 made
    all 12 modules run live) — Solana developer & insider early-warning
    intelligence. Phase 6 adds Live Watch (sequential re-checks while the
    app stays open — explicitly not a 24/7 server), deeper rule-based
@@ -146,7 +147,7 @@ function churnProxy(sigs, nowSec) {
 /* Dev-reputation HEURISTIC from one wallet scan's observed behaviour.
    Explicitly NOT launch history (that needs indexed deployer linkage,
    Phase 2-3). Caution score 0-100 with every factor's evidence shown. */
-function devReputation({ activity, classified, holdingsCount, sol }) {
+function devReputation({ activity, classified, holdingsCount, sol, launchHistory }) {
   const cls = classified || [];
   const swaps = cls.filter((c) => c.cls && c.cls.kind === 'swap' && c.cls.subtype !== 'buy').length;
   const transfers = cls.filter((c) => c.cls && c.cls.kind === 'transfer').length;
@@ -179,11 +180,18 @@ function devReputation({ activity, classified, holdingsCount, sol }) {
   factors.push({ name: 'Wallet emptied out', points: thinPts,
     evidence: thinPts ? 'Near-zero SOL and no token holdings — wallet looks abandoned/emptied.'
       : `Holds ${fmtNum(sol, 4)} SOL and ${holdingsCount} token position(s).` });
+  if (launchHistory) {
+    const historyFactor = launchHistoryFactor(launchHistory);
+    score += historyFactor.points;
+    factors.push(historyFactor);
+  }
   score = Math.min(100, score);
   const grade = score >= 60 ? 'High caution' : score >= 35 ? 'Elevated caution'
     : score >= 15 ? 'Some caution' : 'No strong caution signals observed';
   return { score, grade, factors, swaps, transfers, receives,
-    disclaimer: 'Heuristic from this scan only — not launch history, not proof of intent.' };
+    disclaimer: launchHistory
+      ? 'Heuristic from this scan plus a bounded launch-history sample — not proof of intent, and no-pair-found is not proof of a rug.'
+      : 'Heuristic from this scan only — not launch history, not proof of intent. Run module #1 for the bounded launch-history check.' };
 }
 /* Exposure guard: rank watchlist tokens by last risk score, riskiest first.
    Unscanned tokens sort last and stay labelled unknown. Pure + tested. */
@@ -706,7 +714,11 @@ const Alerts = {
     const alerts = this.read();
     const dedupeKey = (meta && meta.dedupeKey) || (severity + '|' + title);
     if (alerts.some((a) => a.key === dedupeKey && Date.now() - a.at < 6 * 3600 * 1000)) return;
-    alerts.unshift({ key: dedupeKey, severity, title, detail, evidenceUrl: evidenceUrl || null, subject: (meta && meta.subject) || null, at: Date.now() });
+    alerts.unshift({ key: dedupeKey, severity, title, detail, evidenceUrl: evidenceUrl || null, subject: (meta && meta.subject) || null,
+      priceUsd: meta && Number.isFinite(meta.priceUsd) ? meta.priceUsd : null,
+      riskScore: meta && Number.isFinite(meta.riskScore) ? meta.riskScore : null,
+      liquidityUsd: meta && Number.isFinite(meta.liquidityUsd) ? meta.liquidityUsd : null,
+      at: Date.now() });
     this.write(alerts);
     renderAlerts();
   },
@@ -1000,7 +1012,7 @@ async function fetchEarliestMintEvidence(mint, dex) {
     }
   } catch { /* keep whatever we reached */ }
   if (!oldest) return { earliestSig: null, earliestTx: null, earliestWindow: [],
-    reachedStart: false, sigWindow: 'no signatures fetched' };
+    reachedStart: false, fetched: 0, pages, sigWindow: 'no signatures fetched' };
   let earliestTx = null;
   try {
     earliestTx = await rpc('getTransaction', [oldest.signature,
@@ -1011,7 +1023,7 @@ async function fetchEarliestMintEvidence(mint, dex) {
   const earliestWindow = lastPage.slice()
     .sort((a, b) => (a.slot || 0) - (b.slot || 0)).slice(0, 100);
   return { earliestSig: oldest, earliestTx, earliestWindow,
-    reachedStart: reachedStartExact,
+    reachedStart: reachedStartExact, fetched, pages,
     sigWindow: `${fetched.toLocaleString()} signature(s) paged over ${pages} page(s)` +
       (reachedStart ? ', reaching near pool creation' : ', window-limited — true creation may be older') };
 }
@@ -1645,7 +1657,7 @@ async function scanWallet(rawAddr, rawLabel, rawBsc) {
           <div class="big ${swaps.length ? 'bad' : 'good'}">${swaps.length} swap-like</div>
           <small>${transfers.length} transfer-out · ${buys.length} buy · ${classified.filter((c) => c.cls.kind === 'burn').length} burn · ${classified.filter((c) => c.cls.kind === 'liquidity').length} liquidity-ish</small></div>
       </div>
-      <h3>Dev reputation heuristic <span class="muted">(roadmap #1, v1.5)</span></h3>
+      <h3>Dev reputation heuristic <span class="muted">(roadmap #1 · launch history in module #1)</span></h3>
       <div class="risk-wrap">
         <div class="risk-score">
           <div class="num" style="color:${reputation.score >= 60 ? 'var(--red)' : reputation.score >= 35 ? 'var(--amber)' : 'var(--green)'}">${reputation.score}<span style="font-size:20px;color:var(--faint)">/100</span></div>
@@ -1687,8 +1699,14 @@ async function scanWallet(rawAddr, rawLabel, rawBsc) {
       <div class="actions">
         <button class="btn ghost" id="exportWallet">⬇ Download wallet report JSON</button>
         <button class="btn ghost" id="scanTopHolding" ${holdings.length ? '' : 'disabled'}>Investigate top holding as token</button>
+        <button class="btn ghost" id="walletLaunchHistory">Check dev launch history (module #1)</button>
       </div>`;
     $('#exportWallet').addEventListener('click', () => downloadJson('solwatch-wallet-report.json', lastWalletReport));
+    const historyBtn = $('#walletLaunchHistory');
+    if (historyBtn) historyBtn.addEventListener('click', () => {
+      showView('alerts');
+      openRoadmapModule('dev-reputation');
+    });
     const topBtn = $('#scanTopHolding');
     if (topBtn && holdings.length) topBtn.addEventListener('click', () => {
       $('#mintInput').value = holdings[0].mint;
@@ -1884,32 +1902,77 @@ function insiderAnalysis(rc) {
 }
 
 /* #8 Launchpad graduation: evidence-based stage, never an invented
-   bonding-curve %. Pump.fun API refuses public requests, so stage comes
-   from RugCheck launchpad/deploy fields + DexScreener pool types. */
-function launchpadAnalysis(rc, dex) {
+   bonding-curve %. Sources: RugCheck launchpad/deploy fields,
+   DexScreener pool types, GeckoTerminal token pools, and one Pump.fun
+   API attempt (progress % only if Pump.fun itself returns it — verified
+   refusing 404/530 on 23 Dec 2026, so normally no % is shown). */
+function launchpadAnalysis(rc, dex, gecko, pump) {
   const pairs = dex && dex.pairs ? dex.pairs : [];
-  const dexIds = [...new Set(pairs.map((p) => p.dexId))];
+  const geckoPools = gecko && Array.isArray(gecko.pools) ? gecko.pools : [];
+  const dexIds = [...new Set([...pairs.map((p) => p.dexId),
+    ...geckoPools.map((p) => p.dexId)].filter(Boolean))];
   const launchpad = rc ? (rc.launchpad || null) : null;
   const deployPlatform = rc && rc.deployPlatform && rc.deployPlatform !== 'unknown'
     ? rc.deployPlatform : null;
-  const pumpPool = pairs.some((p) => /pump/i.test(p.dexId || ''));
-  const ammPool = pairs.some((p) => !/pump/i.test(p.dexId || ''));
+  const isCurveDex = (id) => /pump/i.test(id || '') && !/pumpswap/i.test(id || '');
+  const curvePool = pairs.some((p) => isCurveDex(p.dexId)) ||
+    geckoPools.some((p) => isCurveDex(p.dexId));
+  const ammPool = pairs.some((p) => !isCurveDex(p.dexId)) ||
+    geckoPools.some((p) => p.dexId && !isCurveDex(p.dexId));
+  const pumpSwapPool = dexIds.some((id) => /pumpswap/i.test(id || ''));
+  const evidence = launchpad || deployPlatform || curvePool || pumpSwapPool ||
+    (pump && pump.available);
+  const poolCount = Math.max(pairs.length, geckoPools.length);
+  const geckoDeepest = geckoPools.slice()
+    .sort((a, b) => (b.reserveUsd || 0) - (a.reserveUsd || 0))[0] || null;
+  const poolTimes = [...pairs.map((p) => p.pairCreatedAt ? p.pairCreatedAt / 1000 : null),
+    ...geckoPools.map((p) => p.createdAt)].filter(Boolean);
+  const oldestPoolAt = poolTimes.length ? Math.min(...poolTimes) : null;
+  const deepestPoolAgeDays = oldestPoolAt
+    ? Math.max(0, (Date.now() / 1000 - oldestPoolAt) / 86400) : null;
+  const curveProgressPct = pump && pump.available &&
+    Number.isFinite(pump.progressPct) ? pump.progressPct : null;
+  const pumpNote = pump
+    ? (pump.available
+      ? (curveProgressPct !== null
+        ? ` Pump.fun API reports bonding-curve progress ${curveProgressPct.toFixed(1)}%.`
+        : ' Pump.fun API returned coin data without a progress number, so no curve % is shown.')
+      : ' ' + pump.reason + '.')
+    : '';
+  const poolNote = poolCount
+    ? ` ${pairs.length} DexScreener pair(s) and ${geckoPools.length} GeckoTerminal pool(s) on their first pages (pages overlap — not a union count; dexes: ${dexIds.join(', ') || 'unknown'})` +
+      (geckoDeepest && geckoDeepest.reserveUsd !== null
+        ? `, deepest GeckoTerminal reserve ${fmtUsd(geckoDeepest.reserveUsd)} on ${geckoDeepest.dexId || 'unknown dex'}` : '') +
+      (oldestPoolAt ? `, oldest pool ${fmtDate(oldestPoolAt)} (${deepestPoolAgeDays < 1 ? Math.round(deepestPoolAgeDays * 24) + 'h' : deepestPoolAgeDays.toFixed(1) + 'd'} old)` : '') +
+      (poolCount >= 2 ? ' — multi-pool trading.' : '.')
+    : ' No pools observed on DexScreener/GeckoTerminal.';
   let stage, verdict;
-  if ((launchpad || deployPlatform || pumpPool) && ammPool) {
+  if (pump && pump.available && pump.complete === true) {
     stage = 'Graduated / migrated (observed)';
-    verdict = `Launchpad origin evidence (${launchpad || deployPlatform || 'pump pool'}) plus live AMM pool(s) on ${dexIds.join(', ')} — migration has already happened. Bonding-curve % is not shown because the curve is complete/closed.`;
-  } else if (launchpad || deployPlatform || pumpPool) {
+    verdict = 'Pump.fun API reports this coin complete/migrated.' + poolNote + pumpNote;
+  } else if (evidence && ammPool) {
+    stage = 'Graduated / migrated (observed)';
+    verdict = `Launchpad origin evidence (${launchpad || deployPlatform || (pumpSwapPool ? 'PumpSwap pool' : 'pump pool')}) plus live AMM pool(s) — migration has already happened.` + poolNote + pumpNote;
+  } else if (evidence) {
     stage = 'Pre-graduation (launchpad stage)';
-    verdict = `Launchpad evidence (${launchpad || deployPlatform || 'pump pool'}) and no non-launchpad AMM pool on DexScreener yet. Curve progress % is NOT invented — Pump.fun's public API refuses requests, so check the launchpad page for exact curve state.`;
+    verdict = `Launchpad evidence (${launchpad || deployPlatform || 'pump pool'}) and no non-launchpad AMM pool observed yet.` +
+      poolNote + (pumpNote || ' Curve progress % is NOT invented — check the launchpad page for exact curve state.');
   } else if (ammPool) {
     stage = 'No launchpad evidence — AMM-traded';
-    verdict = `No launchpad origin in RugCheck/DexScreener evidence; trading on ${dexIds.join(', ')}. Graduation watch does not apply unless a launchpad origin is proven.`;
+    verdict = 'No launchpad origin in RugCheck/DexScreener/GeckoTerminal evidence.' + poolNote +
+      ' Graduation watch does not apply unless a launchpad origin is proven.';
   } else {
     stage = 'Unknown';
-    verdict = 'No launchpad or AMM pool evidence found (RugCheck/DexScreener). Stage unknown — not estimated.';
+    verdict = 'No launchpad or AMM pool evidence found (RugCheck/DexScreener/GeckoTerminal). Stage unknown — not estimated.' + pumpNote;
   }
-  return { available: !!(rc || dex), stage, launchpad, deployPlatform, dexIds,
-    pumpPool, ammPool, verdict };
+  return { available: !!(rc || dex || geckoPools.length || (pump && pump.available)),
+    stage, launchpad, deployPlatform, dexIds,
+    pumpPool: curvePool, pumpSwapPool, ammPool, poolCount,
+    geckoPoolCount: geckoPools.length,
+    geckoReason: gecko && !gecko.available ? gecko.reason : null,
+    deepestReserveUsd: geckoDeepest ? geckoDeepest.reserveUsd : null,
+    oldestPoolAt, deepestPoolAgeDays, multiPool: poolCount >= 2,
+    curveProgressPct, verdict };
 }
 
 /* #4 Smart-money overlap (honest basic): your OWN watched wallets checked
@@ -2033,24 +2096,20 @@ function alertScoreboard(alerts, scans) {
   const rows = (alerts || []).map((a) => {
     const s = a.subject ? (scans || {})[a.subject] : null;
     const later = s && s.at > a.at ? s : null;
-    let outcome = 'unresolved — no later scan of this mint on this device';
-    let leadHours = null;
-    if (later) {
-      leadHours = (later.at - a.at) / 3600000;
-      outcome = later.risk >= 60 ? `later scan risk ${later.risk}/100 (danger confirmed at re-scan)`
-        : later.risk >= 40 ? `later scan risk ${later.risk}/100 (still elevated)`
-        : `later scan risk ${later.risk}/100 (risk fell — possible false alarm, kept on board)`;
-    }
-    return { ...a, outcome, leadHours, resolved: !!later };
+    const judged = judgeAlertOutcome(a, later);
+    return { ...a, outcome: judged.outcome, outcomeKind: judged.kind,
+      leadHours: judged.leadHours, resolved: judged.kind !== 'unresolved' };
   });
-  const resolved = rows.filter((r) => r.resolved);
+  const caught = rows.filter((r) => r.outcomeKind === 'caught').length;
+  const falseAlarms = rows.filter((r) => r.outcomeKind === 'false-alarm').length;
+  const unresolved = rows.filter((r) => r.outcomeKind === 'unresolved').length;
   return { available: rows.length > 0, rows, total: rows.length,
-    resolvedCount: resolved.length,
+    resolvedCount: caught + falseAlarms, caught, falseAlarms, unresolved,
     bySeverity: ['critical', 'warning', 'info'].map((sev) =>
       ({ sev, n: rows.filter((r) => r.severity === sev).length })),
     verdict: !rows.length
       ? 'No alerts stored on this device yet — scoreboard is honestly empty. Run scans; warnings and misses will both be recorded here.'
-      : `${rows.length} alert(s) on this device, ${resolved.length} with a later scan to judge against. On-device record only — not a public track record, and unresolved alerts are never counted as wins.` };
+      : `${rows.length} alert(s) on this device: ${caught} caught (later danger/price/liquidity collapse confirmed), ${falseAlarms} possible false alarm(s) kept on the board, ${unresolved} unresolved (never counted as wins). Judged against later scans on this device only — not a public track record.` };
 }
 
 /* #6 upgrade: true holder-count delta between stored snapshots. */
@@ -3108,7 +3167,19 @@ const LiveWatch = {
       : (prevScan && Number.isFinite(prevScan.risk) ? prevScan.risk : null);
     const event = liveTokenRiskEvent({ mint, symbol, prevScore,
       currScore: risk.total, category: risk.category });
-    if (event) events.push(event);
+    if (event) {
+      // Phase 7 scoreboard: record market state at alert time so the
+      // outcome can be judged against later scans honestly.
+      event.priceUsd = dex && dex.deepest.priceUsd !== null &&
+        dex.deepest.priceUsd !== undefined &&
+        Number.isFinite(Number(dex.deepest.priceUsd))
+        ? Number(dex.deepest.priceUsd) : null;
+      event.riskScore = risk.total;
+      event.liquidityUsd = dex && dex.deepest.liquidity &&
+        Number.isFinite(Number(dex.deepest.liquidity.usd))
+        ? Number(dex.deepest.liquidity.usd) : null;
+      events.push(event);
+    }
     state.tokenRisk[mint] = risk.total;
     return { risk: risk.total, baselined: prevScore === null };
   },
@@ -3142,7 +3213,9 @@ const LiveWatch = {
       state.seenEvents = deduped.seen;
       deduped.fresh.forEach((event, i) => {
         Alerts.push(event.severity, event.title, event.detail,
-          event.evidenceUrl, { subject: event.subject, dedupeKey: event.key });
+          event.evidenceUrl, { subject: event.subject, dedupeKey: event.key,
+            priceUsd: event.priceUsd, riskScore: event.riskScore,
+            liquidityUsd: event.liquidityUsd });
         if (i < 3) this.notify(event);
       });
       state.seen = state.seen.slice(-LIVE_WATCH_SEEN_CAP);
@@ -3480,6 +3553,564 @@ function downloadReportCard(report, btn) {
 }
 
 
+
+/* ================= Phase 7 (v2.1): dev history + launchpad truth =======
+   1. Dev launch history via Helius DAS (getAssetsByCreator +
+      getAssetsByAuthority) through the SOLWATCH proxy only — the key
+      stays server-side and public RPC cannot serve DAS, so there is no
+      silent fallback endpoint. If DAS is unavailable (e.g. proxy update
+      not deployed yet), a bounded parsed-transaction mint-creation scan
+      runs instead and says exactly what it checked. Outcomes are
+      DexScreener-observed: still trading / illiquid / no pair found.
+      "No pair found" is never dressed up as "rugged".
+   2. Launchpad staging from RugCheck + DexScreener + GeckoTerminal
+      token pools + one Pump.fun API attempt. Bonding-curve % is shown
+      only if Pump.fun itself returns a progress number; it currently
+      refuses (404/530 verified 23 Dec 2026), so no % is invented.
+   3. Early-buyer sniper window for young tokens inside strict bounds;
+      outside them it refuses with the bound stated.
+   4. Scoreboard auto-outcomes: Live Watch token alerts record price/
+      risk/liquidity at alert time and are judged against later scans.
+      False alarms stay on the board; unresolved is never a win. */
+
+const LAUNCH_HISTORY_LIMIT = 20;
+const EARLY_BUYER_MAX_TOTAL_SIGS = 300;
+const EARLY_BUYER_MAX_AGE_DAYS = 14;
+const EARLY_BUYER_PARSED_CAP = 20;
+
+/* ---- DAS asset parsing (pure) ---- */
+function parseDasAssets(result, wallet, source) {
+  const items = result && Array.isArray(result.items) ? result.items : [];
+  return items.map((item) => {
+    const meta = (item.content && item.content.metadata) || {};
+    const tokenInfo = item.token_info || null;
+    const iface = item.interface || '';
+    const creators = Array.isArray(item.creators) ? item.creators : [];
+    const authorities = Array.isArray(item.authorities) ? item.authorities : [];
+    return {
+      mint: item.id || null,
+      name: meta.name || (tokenInfo && tokenInfo.name) || 'Unknown asset',
+      symbol: meta.symbol || (tokenInfo && tokenInfo.symbol) || '—',
+      interface: iface || 'unknown',
+      fungible: /fungible/i.test(iface) || !!tokenInfo,
+      burnt: !!item.burnt,
+      verifiedCreator: creators.some((c) => c.address === wallet && c.verified),
+      listedCreator: creators.some((c) => c.address === wallet),
+      listedAuthority: authorities.some((a) => a.address === wallet),
+      source: source || 'das',
+    };
+  }).filter((r) => r.mint && isValidSolanaAddress(r.mint));
+}
+function mergeLaunchRows(rowLists) {
+  const byMint = new Map();
+  for (const rows of rowLists || []) {
+    for (const row of rows || []) {
+      const prev = byMint.get(row.mint);
+      if (!prev) { byMint.set(row.mint, { ...row, sources: [row.source] }); continue; }
+      prev.sources = [...new Set([...(prev.sources || [prev.source]), row.source])];
+      prev.verifiedCreator = prev.verifiedCreator || row.verifiedCreator;
+      prev.listedCreator = prev.listedCreator || row.listedCreator;
+      prev.listedAuthority = prev.listedAuthority || row.listedAuthority;
+      prev.fungible = prev.fungible || row.fungible;
+      if (prev.symbol === '—' && row.symbol !== '—') prev.symbol = row.symbol;
+      if (prev.name === 'Unknown asset' && row.name !== 'Unknown asset') prev.name = row.name;
+    }
+  }
+  return [...byMint.values()];
+}
+/* DexScreener outcome for one created mint (pure). Thresholds are stated
+   in the UI: >= $10k deepest-pool liquidity = still trading; a pair with
+   less = illiquid; no Solana pair = no pair found (not "rugged"). */
+function classifyLaunchOutcome(dex) {
+  if (!dex || !dex.deepest) return { outcome: 'no pair found', liquidityUsd: null,
+    priceUsd: null, pairCount: 0, dexId: null, poolAgeDays: null, url: null };
+  const d = dex.deepest;
+  const liq = d.liquidity && Number.isFinite(Number(d.liquidity.usd))
+    ? Number(d.liquidity.usd) : null;
+  const pairs = Array.isArray(dex.pairs) && dex.pairs.length ? dex.pairs : [d];
+  const created = pairs.map((p) => p.pairCreatedAt).filter(Boolean);
+  const oldest = created.length ? Math.min(...created) / 1000 : null;
+  return {
+    outcome: liq === null ? 'pair found, liquidity UNKNOWN'
+      : liq >= 10000 ? 'still trading' : 'illiquid',
+    liquidityUsd: liq,
+    priceUsd: d.priceUsd !== null && d.priceUsd !== undefined &&
+      Number.isFinite(Number(d.priceUsd)) ? Number(d.priceUsd) : null,
+    pairCount: dex.pairCount || pairs.length,
+    dexId: d.dexId || null,
+    poolAgeDays: oldest ? Math.max(0, (Date.now() / 1000 - oldest) / 86400) : null,
+    url: d.url || null,
+  };
+}
+function summarizeLaunchHistory({ rows, source, bounds, totalReturned } = {}) {
+  const all = rows || [];
+  const fungible = all.filter((r) => r.fungible);
+  const checked = fungible.filter((r) => r.outcome);
+  const count = (name) => checked.filter((r) => r.outcome === name).length;
+  const summary = {
+    available: true, source: source || 'unknown', bounds: bounds || '',
+    totalReturned: Number.isFinite(totalReturned) ? totalReturned : all.length,
+    assetCount: all.length, fungibleCount: fungible.length,
+    nonFungibleCount: all.length - fungible.length,
+    checked: checked.length, stillTrading: count('still trading'),
+    illiquid: count('illiquid'), noPair: count('no pair found'),
+    unknownLiquidity: count('pair found, liquidity UNKNOWN'),
+    rows: fungible,
+  };
+  summary.verdict = !all.length
+    ? 'No created assets returned in this bounded sample. That is not proof the wallet never launched anything — DAS only indexes assets listing this wallet as creator/authority, and the fallback only sees recent transactions.'
+    : !fungible.length
+      ? `${all.length} created asset(s) returned, none fungible in the sample (${summary.nonFungibleCount} NFT/other excluded from launch outcomes). No token launch outcome can be judged from this sample.`
+      : `${checked.length} fungible launch(es) checked on DexScreener: ${summary.stillTrading} still trading (≥$10k deepest-pool liquidity), ${summary.illiquid} illiquid, ${summary.noPair} with no pair found` +
+        (summary.unknownLiquidity ? `, ${summary.unknownLiquidity} pair(s) with liquidity UNKNOWN` : '') +
+        '. "No pair found" means no Solana DexScreener pair today — it is not proof of a rug (delisted, migrated, or never listed all look the same here).';
+  return summary;
+}
+/* Launch-history caution factor (pure). Only scored with >=3 checked
+   launches; a tiny sample adds 0 and says why, so one dead coin cannot
+   brand a wallet. Max 20 points of the reputation caution score. */
+function launchHistoryFactor(summary) {
+  if (!summary || !summary.available)
+    return { name: 'Launch history (bounded sample)', points: 0,
+      evidence: 'Launch history unavailable in this run — scored 0, not assumed clean or dirty.' };
+  const checked = summary.checked || 0;
+  if (checked < 3)
+    return { name: 'Launch history (bounded sample)', points: 0,
+      evidence: `Only ${checked} fungible launch(es) could be checked in the bounded sample — too few to score. ${summary.verdict}` };
+  const dead = (summary.noPair || 0) + (summary.illiquid || 0);
+  const points = Math.round(20 * dead / checked);
+  return { name: 'Launch history (bounded sample)', points,
+    evidence: `${dead} of ${checked} checked launch(es) are illiquid or have no pair found today (${summary.stillTrading} still trading). Sample-bounded and DexScreener-observed — no pair found is not proof of a rug.` };
+}
+/* Fallback mint-creation extraction from one parsed tx (pure). Only
+   initializeMint instructions count; mintTo alone can mint more of an
+   existing token and is not creation evidence. */
+function mintCreationsFromTx(tx, wallet) {
+  const actors = extractTxActors(tx, null);
+  const out = [];
+  for (const ix of parsedInstructions(tx)) {
+    const type = ix.parsed && ix.parsed.type;
+    const info = ix.parsed && ix.parsed.info;
+    if (!type || !info || !/initializemint/i.test(String(type))) continue;
+    const mint = info.mint || info.mintAccount || null;
+    if (!mint || !isValidSolanaAddress(mint)) continue;
+    const authority = info.mintAuthority || info.authority || null;
+    const matchedBy = authority === wallet ? 'mint authority in creation tx'
+      : actors.feePayer === wallet ? 'fee payer of creation tx' : null;
+    if (!matchedBy) continue;
+    out.push({ mint, name: 'Unknown asset', symbol: '—', interface: 'FungibleToken',
+      fungible: true, burnt: false, verifiedCreator: false,
+      listedCreator: false, listedAuthority: authority === wallet,
+      source: 'parsed-tx fallback', matchedBy,
+      signature: tx && tx.transaction && tx.transaction.signatures
+        ? tx.transaction.signatures[0] : null });
+  }
+  return out;
+}
+
+/* DAS through the SOLWATCH proxy ONLY. Public RPC cannot serve DAS, so
+   unlike rpc() there is no fallback endpoint to silently degrade to. */
+const dasCache = new Map();
+async function dasCall(method, params) {
+  const key = method + JSON.stringify(params);
+  const hit = dasCache.get(key);
+  if (hit && Date.now() - hit.at < 300000) return hit.value;
+  const res = await fetch(RPC_ENDPOINTS[0].url, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+  });
+  const json = await res.json().catch(() => null);
+  if (!json || json.error) {
+    const msg = json && json.error && json.error.message
+      ? json.error.message : 'HTTP ' + res.status;
+    throw new Error('DAS ' + method + ': ' + msg);
+  }
+  dasCache.set(key, { at: Date.now(), value: json.result });
+  return json.result;
+}
+/* DexScreener batch: comma-separated mints (verified live 23 Dec 2026,
+   BONK+POPCAT in one call). Returns Map mint -> {deepest,pairCount,pairs}
+   in the same shape fetchDexScreener returns; missing mint = no pair. */
+async function fetchDexBatch(mints) {
+  const map = new Map();
+  const unique = [...new Set((mints || []).filter(Boolean))].slice(0, 30);
+  if (!unique.length) return map;
+  try {
+    const res = await fetch('https://api.dexscreener.com/latest/dex/tokens/' +
+      unique.map(encodeURIComponent).join(','));
+    if (!res.ok) return map;
+    const json = await res.json();
+    for (const pair of json.pairs || []) {
+      if (pair.chainId !== 'solana' || !pair.baseToken) continue;
+      const mint = pair.baseToken.address;
+      if (!unique.includes(mint)) continue;
+      if (!map.has(mint)) map.set(mint, []);
+      map.get(mint).push(pair);
+    }
+    for (const [mint, pairs] of map) {
+      pairs.sort((a, b) => ((b.liquidity && b.liquidity.usd) || 0) -
+        ((a.liquidity && a.liquidity.usd) || 0));
+      map.set(mint, { deepest: pairs[0], pairCount: pairs.length, pairs });
+    }
+  } catch { /* empty map = outcomes unknown, handled by caller bounds */ }
+  return map;
+}
+async function enrichLaunchRows(rows) {
+  const fungible = rows.filter((r) => r.fungible).slice(0, LAUNCH_HISTORY_LIMIT);
+  const dexMap = await fetchDexBatch(fungible.map((r) => r.mint));
+  const enriched = new Map(fungible.map((r) => [r.mint,
+    { ...r, ...classifyLaunchOutcome(dexMap.get(r.mint) || null) }]));
+  return rows.map((r) => enriched.get(r.mint) || r);
+}
+async function fetchLaunchHistory(wallet) {
+  const dasParams = (addressField) => ({ [addressField]: wallet, page: 1,
+    limit: LAUNCH_HISTORY_LIMIT,
+    sortBy: { sortBy: 'created', sortDirection: 'desc' },
+    options: { showFungible: true } });
+  const errors = [];
+  const rowLists = [];
+  let totalReturned = 0;
+  for (const [method, field, source] of [
+    ['getAssetsByCreator', 'creatorAddress', 'DAS creator'],
+    ['getAssetsByAuthority', 'authorityAddress', 'DAS authority'],
+  ]) {
+    try {
+      const params = dasParams(field);
+      if (method === 'getAssetsByCreator') params.onlyVerified = false;
+      const result = await dasCall(method, params);
+      const rows = parseDasAssets(result, wallet, source);
+      rowLists.push(rows);
+      totalReturned += rows.length;
+    } catch (e) { errors.push(e.message); }
+  }
+  if (rowLists.length) {
+    const merged = mergeLaunchRows(rowLists).slice(0, LAUNCH_HISTORY_LIMIT * 2);
+    const rows = await enrichLaunchRows(merged);
+    return summarizeLaunchHistory({ rows, totalReturned,
+      source: 'Helius DAS via SOLWATCH proxy (' +
+        rowLists.length + ' of 2 lookups answered' +
+        (errors.length ? '; failed: ' + errors.join('; ') : '') + ')',
+      bounds: `Bounded sample: latest ${LAUNCH_HISTORY_LIMIT} assets per DAS lookup (creator + authority, newest first), fungible outcomes DexScreener-checked for up to ${LAUNCH_HISTORY_LIMIT}. Older launches, launches under other wallets, and assets not listing this wallet as creator/authority may not appear.` });
+  }
+  // Fallback: bounded parsed-transaction mint-creation detection.
+  const sigs = await rpc('getSignaturesForAddress', [wallet, { limit: 100 }],
+    { cacheMs: 3600000 }).catch(() => []);
+  const found = [];
+  let parsedCount = 0;
+  for (const sig of (sigs || []).slice(0, 20)) {
+    if (sig.err) continue;
+    try {
+      const tx = await rpc('getTransaction', [sig.signature,
+        { encoding: 'jsonParsed', maxSupportedTransactionVersion: 0 }],
+        { cacheMs: 3600000 });
+      parsedCount++;
+      found.push(...mintCreationsFromTx(tx, wallet));
+    } catch { /* unreachable tx = not counted, bounds say so */ }
+  }
+  const merged = mergeLaunchRows([found]);
+  const rows = await enrichLaunchRows(merged);
+  return summarizeLaunchHistory({ rows, totalReturned: merged.length,
+    source: 'parsed-transaction fallback (DAS unavailable: ' +
+      (errors.join('; ') || 'no DAS answer') + ')',
+    bounds: `Bounded fallback sample: latest 100 signatures listed, ${parsedCount} parsed transactions checked for initializeMint instructions naming this wallet as mint authority or fee payer. Older launches outside this window will not appear.` });
+}
+function launchHistoryHtml(history) {
+  if (!history) return '';
+  const badge = (outcome) => outcome === 'still trading' ? 'ok'
+    : outcome === 'illiquid' ? 'warning' : 'unknown';
+  const rows = (history.rows || []).map((r) => `
+    <div class="watch-item"><div>
+      <strong>${esc(r.symbol)} — ${esc(r.name)}</strong>
+      <span class="badge ${badge(r.outcome)}">${esc(r.outcome || 'not checked')}</span><br>
+      <small class="mono"><a href="${esc(solscanToken(r.mint))}" target="_blank" rel="noopener">${esc(short(r.mint))} ↗</a></small>
+      <small>${r.liquidityUsd !== null && r.liquidityUsd !== undefined ? 'liquidity ' + fmtUsd(r.liquidityUsd) : 'liquidity UNKNOWN'}` +
+      `${r.priceUsd ? ' · price ' + fmtUsd(r.priceUsd) : ''}` +
+      `${r.pairCount ? ' · ' + r.pairCount + ' pair(s)' + (r.dexId ? ' deepest ' + esc(r.dexId) : '') : ''}` +
+      `${r.poolAgeDays !== null && r.poolAgeDays !== undefined ? ' · oldest pool ' + (r.poolAgeDays < 1 ? Math.round(r.poolAgeDays * 24) + 'h' : r.poolAgeDays.toFixed(1) + 'd') + ' old' : ''}` +
+      ` · via ${esc((r.sources || [r.source]).join(' + '))}` +
+      `${r.verifiedCreator ? ' · verified creator' : ''}${r.matchedBy ? ' · ' + esc(r.matchedBy) : ''}</small>
+      ${r.url ? `<br><small><a href="${esc(r.url)}" target="_blank" rel="noopener">DexScreener pool ↗</a></small>` : ''}
+    </div>
+    <button type="button" class="btn ghost" data-launch-scan="${esc(r.mint)}">Scan token</button></div>`).join('');
+  return `<h3>Dev launch history <span class="muted">(Phase 7, bounded sample)</span></h3>
+    ${cardsHtml([['Assets returned', String(history.totalReturned), '', history.source],
+      ['Fungible checked', String(history.checked), '', history.nonFungibleCount + ' NFT/other excluded'],
+      ['Still trading', String(history.stillTrading), history.stillTrading ? 'good' : '', '≥$10k deepest-pool liquidity'],
+      ['Illiquid / no pair', history.illiquid + ' / ' + history.noPair, history.noPair ? 'warn' : '', 'DexScreener-observed today']])}
+    <p class="hint">${esc(history.verdict)}</p>
+    ${rows || '<div class="empty">No fungible launches in this bounded sample to list.</div>'}
+    <p class="hint">${esc(history.bounds)} Attribution is DAS creator/authority listing or creation-tx evidence — not proof the same human operated every launch.</p>`;
+}
+function bindLaunchScanButtons(root) {
+  if (!root) return;
+  root.querySelectorAll('[data-launch-scan]').forEach((b) => {
+    if (b.dataset.launchBound) return;
+    b.dataset.launchBound = '1';
+    b.addEventListener('click', () => {
+      const input = document.querySelector('#mintInput');
+      if (input) input.value = b.dataset.launchScan;
+      showView('scan');
+      scanToken(b.dataset.launchScan).catch(logAsyncError('token scan'));
+    });
+  });
+}
+
+/* ---- Launchpad truth: GeckoTerminal token pools + Pump.fun attempt ---- */
+function parseGeckoTokenPools(json) {
+  const data = json && Array.isArray(json.data) ? json.data : [];
+  return data.map((pool) => {
+    const a = pool.attributes || {};
+    const rel = pool.relationships || {};
+    const dexId = rel.dex && rel.dex.data ? rel.dex.data.id : null;
+    const created = a.pool_created_at ? Date.parse(a.pool_created_at) / 1000 : null;
+    return {
+      poolAddress: String(pool.id || '').replace(/^solana_/, '') || null,
+      dexId, name: a.name || 'pool',
+      createdAt: Number.isFinite(created) ? created : null,
+      reserveUsd: Number.isFinite(Number(a.reserve_in_usd))
+        ? Number(a.reserve_in_usd) : null,
+      priceUsd: Number.isFinite(Number(a.base_token_price_usd))
+        ? Number(a.base_token_price_usd) : null,
+    };
+  }).filter((p) => p.poolAddress);
+}
+const geckoPoolCache = new Map();
+async function fetchGeckoTokenPools(mint) {
+  const hit = geckoPoolCache.get(mint);
+  if (hit && Date.now() - hit.at < 300000) return hit.value;
+  let value;
+  try {
+    const res = await fetch('https://api.geckoterminal.com/api/v2/networks/solana/tokens/' +
+      encodeURIComponent(mint) + '/pools?page=1',
+      { headers: { Accept: 'application/json' } });
+    if (!res.ok) {
+      value = { available: false, pools: [],
+        reason: 'GeckoTerminal HTTP ' + res.status + (res.status === 429 ? ' (rate-limited)' : '') };
+    } else {
+      const pools = parseGeckoTokenPools(await res.json());
+      value = pools.length ? { available: true, pools }
+        : { available: false, pools: [], reason: 'GeckoTerminal returned no pools for this token' };
+    }
+  } catch (e) {
+    value = { available: false, pools: [],
+      reason: 'GeckoTerminal unreachable (' + (e && e.message ? e.message : 'network error') + ')' };
+  }
+  geckoPoolCache.set(mint, { at: Date.now(), value });
+  return value;
+}
+/* Pump.fun coin payload (pure). Progress % is accepted ONLY if the API
+   itself returns a finite progress number — reserves are never turned
+   into an invented percentage. */
+function parsePumpCoin(json) {
+  if (!json || typeof json !== 'object' || !json.mint) return null;
+  const progress = Number(json.progress);
+  return {
+    available: true, mint: json.mint,
+    complete: typeof json.complete === 'boolean' ? json.complete : null,
+    progressPct: Number.isFinite(progress) && progress >= 0 && progress <= 100
+      ? progress : null,
+    creator: json.creator || null,
+    createdAt: Number.isFinite(Number(json.created_timestamp))
+      ? Number(json.created_timestamp) / 1000 : null,
+  };
+}
+async function fetchPumpCoin(mint) {
+  try {
+    const res = await fetch('https://frontend-api-v3.pump.fun/coins/' +
+      encodeURIComponent(mint), { headers: { Accept: 'application/json' } });
+    if (!res.ok) return { available: false,
+      reason: 'Pump.fun API HTTP ' + res.status + ' — no coin data returned, curve % not invented' };
+    const parsed = parsePumpCoin(await res.json());
+    return parsed || { available: false,
+      reason: 'Pump.fun API returned an unrecognised payload — curve % not invented' };
+  } catch (e) {
+    return { available: false,
+      reason: 'Pump.fun API unreachable (' + (e && e.message ? e.message : 'network error') + ') — curve % not invented' };
+  }
+}
+
+/* ---- Early-buyer sniper window (young tokens, strict bounds) ---- */
+function earlyBuyerBounds({ reachedStart, totalSignatures, firstBlockTime, nowSec } = {}) {
+  const now = nowSec || Date.now() / 1000;
+  const reasons = [];
+  if (!reachedStart)
+    reasons.push('signature paging did not reach the first transaction, so the true launch window is not in hand');
+  if (!Number.isFinite(totalSignatures) || totalSignatures > EARLY_BUYER_MAX_TOTAL_SIGS)
+    reasons.push(`total mint signatures in the paged window exceed the ${EARLY_BUYER_MAX_TOTAL_SIGS} bound (busy token)`);
+  const ageDays = firstBlockTime ? (now - firstBlockTime) / 86400 : null;
+  if (ageDays === null) reasons.push('first transaction time unknown');
+  else if (ageDays > EARLY_BUYER_MAX_AGE_DAYS)
+    reasons.push(`token is ${ageDays.toFixed(1)}d old, beyond the ${EARLY_BUYER_MAX_AGE_DAYS}d young-token bound`);
+  return { withinBounds: reasons.length === 0, reasons, ageDays,
+    bounds: `Bounds: first transaction reached, ≤${EARLY_BUYER_MAX_TOTAL_SIGS} total mint signatures, first tx ≤${EARLY_BUYER_MAX_AGE_DAYS}d old, earliest ${EARLY_BUYER_PARSED_CAP} transactions parsed.` };
+}
+/* Buy evidence in one parsed tx (pure): a signer/fee-payer whose mint
+   balance rose while SOL or another token fell. Signer requirement keeps
+   pool vaults (which receive the mint on every sell) out of the buyer set. */
+function extractEarlyBuys(tx, mint, sigMeta) {
+  if (!tx || !tx.meta || tx.meta.err) return [];
+  const keys = ((tx.transaction && tx.transaction.message &&
+    tx.transaction.message.accountKeys) || [])
+    .map((k) => (typeof k === 'string' ? { pubkey: k } : k));
+  const signers = new Set(keys.filter((k) => k.signer).map((k) => k.pubkey));
+  if (keys.length) signers.add(keys[0].pubkey);
+  const deltas = new Map(); // owner -> Map mint -> delta
+  const add = (list, sign) => (list || []).forEach((b) => {
+    if (!b.owner) return;
+    if (!deltas.has(b.owner)) deltas.set(b.owner, new Map());
+    const byMint = deltas.get(b.owner);
+    const amt = (b.uiTokenAmount && b.uiTokenAmount.uiAmount) || 0;
+    byMint.set(b.mint, (byMint.get(b.mint) || 0) + sign * amt);
+  });
+  add(tx.meta.postTokenBalances, +1);
+  add(tx.meta.preTokenBalances, -1);
+  const out = [];
+  for (const [owner, byMint] of deltas) {
+    const received = byMint.get(mint) || 0;
+    if (received <= 1e-9 || !signers.has(owner)) continue;
+    const idx = keys.findIndex((k) => k.pubkey === owner);
+    let solDelta = 0;
+    if (idx >= 0 && tx.meta.preBalances && tx.meta.postBalances) {
+      solDelta = (tx.meta.postBalances[idx] - tx.meta.preBalances[idx]) / 1e9;
+      if (idx === 0 && tx.meta.fee) solDelta += tx.meta.fee / 1e9;
+    }
+    const otherOut = [...byMint.entries()]
+      .some(([m, v]) => m !== mint && v < -1e-9);
+    if (!(solDelta < -0.00001 || otherOut)) continue;
+    out.push({ buyer: owner, amount: received,
+      solSpent: solDelta < 0 ? Math.abs(solDelta) : null,
+      slot: sigMeta && sigMeta.slot !== undefined ? sigMeta.slot : tx.slot,
+      blockTime: sigMeta && sigMeta.blockTime ? sigMeta.blockTime : tx.blockTime,
+      signature: sigMeta && sigMeta.signature ? sigMeta.signature
+        : (tx.transaction.signatures || [])[0] || null });
+  }
+  return out;
+}
+function earlyBuyerAnalysis(events, { topHolderOwners, freshOwners } = {}) {
+  const rows = (events || []).filter((e) => e && e.buyer && e.amount > 0)
+    .slice().sort((a, b) => (a.slot || 0) - (b.slot || 0) ||
+      (a.blockTime || 0) - (b.blockTime || 0));
+  if (!rows.length) return { available: false, events: [],
+    verdict: 'No signer buy evidence in the parsed earliest transactions (creation/liquidity/other activity may dominate them). That does not rule out sniping outside the parsed window.' };
+  const byBuyer = new Map();
+  rows.forEach((e) => {
+    const prev = byBuyer.get(e.buyer) || { buyer: e.buyer, amount: 0, buys: 0,
+      solSpent: 0, firstSlot: e.slot, firstAt: e.blockTime, signature: e.signature };
+    prev.amount += e.amount; prev.buys++;
+    prev.solSpent += e.solSpent || 0;
+    byBuyer.set(e.buyer, prev);
+  });
+  const buyers = [...byBuyer.values()].sort((a, b) => b.amount - a.amount);
+  const totalAmount = rows.reduce((a, e) => a + e.amount, 0);
+  const share = (list) => totalAmount > 0
+    ? list.reduce((a, b) => a + b.amount, 0) / totalAmount * 100 : null;
+  const slotCounts = new Map();
+  rows.forEach((e) => slotCounts.set(e.slot, (slotCounts.get(e.slot) || 0) + 1));
+  const maxSameSlot = Math.max(...slotCounts.values());
+  const firstAt = rows[0].blockTime || null;
+  const within60 = firstAt
+    ? rows.filter((e) => e.blockTime && e.blockTime - firstAt <= 60) : [];
+  const topSet = new Set(topHolderOwners || []);
+  const freshSet = new Set(freshOwners || []);
+  const stillTop = buyers.filter((b) => topSet.has(b.buyer));
+  const freshOverlap = buyers.filter((b) => freshSet.has(b.buyer));
+  const top1Share = share(buyers.slice(0, 1));
+  const top5Share = share(buyers.slice(0, 5));
+  const clustered = maxSameSlot >= 3 || (within60.length >= 5 &&
+    share(within60.map((e) => ({ amount: e.amount }))) >= 50);
+  return { available: true, events: rows, buyers, buyerCount: buyers.length,
+    buyCount: rows.length, totalAmount, top1Share, top5Share,
+    maxSameSlot, within60Count: within60.length,
+    within60Share: share(within60.map((e) => ({ amount: e.amount }))),
+    stillTopCount: stillTop.length,
+    stillTopShare: share(stillTop),
+    freshOverlapCount: freshOverlap.length, clustered,
+    verdict: `${rows.length} early buy(s) by ${buyers.length} signer wallet(s) in the parsed launch window; top buyer took ${top1Share.toFixed(1)}% of early buy amount, top 5 took ${top5Share.toFixed(1)}%, max ${maxSameSlot} buy(s) in one slot, ${within60.length} within 60s of the first parsed buy` +
+      (topSet.size ? `; ${stillTop.length} early buyer(s) are still in the current top-holder list` : '') +
+      (freshSet.size ? `; ${freshOverlap.length} overlap the fresh-wallet sample` : '') +
+      `. ${clustered ? 'Clustering/concentration is consistent with sniped or bundled entry — also possible in a hot fair launch. ' : ''}Pattern only: no bundler is named and funding sources are not proven here.` };
+}
+async function fetchEarlyBuyers(mint, earliest, rc) {
+  const bounds = earlyBuyerBounds({
+    reachedStart: !!(earliest && earliest.reachedStart),
+    totalSignatures: earliest ? earliest.fetched : null,
+    firstBlockTime: earliest && earliest.earliestSig
+      ? earliest.earliestSig.blockTime : null });
+  if (!bounds.withinBounds) {
+    return { available: false, refused: true, bounds: bounds.bounds,
+      verdict: 'Early-buyer window not run — ' + bounds.reasons.join('; ') +
+        '. SOLWATCH refuses to extrapolate launch buyers for old/busy tokens from a partial window.' };
+  }
+  const window = (earliest.earliestWindow || []).slice(0, EARLY_BUYER_PARSED_CAP);
+  const events = [];
+  let parsed = 0;
+  for (const sig of window) {
+    if (sig.err) continue;
+    try {
+      const tx = await rpc('getTransaction', [sig.signature,
+        { encoding: 'jsonParsed', maxSupportedTransactionVersion: 0 }],
+        { cacheMs: 3600000 });
+      parsed++;
+      events.push(...extractEarlyBuys(tx, mint, sig));
+    } catch { /* unreachable tx stays uncounted; verdict bounds say parsed count */ }
+  }
+  const analysis = earlyBuyerAnalysis(events, {
+    topHolderOwners: ((rc && rc.topHolders) || []).map((h) => h.owner).filter(Boolean) });
+  return { ...analysis, refused: false, bounds: bounds.bounds,
+    parsedCount: parsed,
+    verdict: analysis.verdict + ` Parsed ${parsed} of the earliest ${window.length} transaction(s).` };
+}
+function earlyBuyerHtml(early, symbol) {
+  if (!early) return '';
+  if (!early.available) {
+    return `<h3>Early-buyer sniper window <span class="muted">(Phase 7, young tokens only)</span></h3>
+      <div class="empty">${esc(early.verdict)}</div>
+      <p class="hint">${esc(early.bounds || '')}</p>`;
+  }
+  const rows = early.buyers.slice(0, 8).map((b) => `
+    <div class="watch-item"><div>
+      <strong class="mono"><a href="${esc(solscanAccount(b.buyer))}" target="_blank" rel="noopener">${esc(short(b.buyer))} ↗</a></strong>
+      <small>${fmtNum(b.amount)} ${esc(symbol || 'tokens')} in ${b.buys} buy(s)${b.solSpent ? ' · ~' + fmtNum(b.solSpent, 3) + ' SOL spent (fee-adjusted)' : ''} · slot ${b.firstSlot !== null && b.firstSlot !== undefined ? Number(b.firstSlot).toLocaleString() : '—'} · ${esc(fmtDate(b.firstAt))}</small>
+      ${b.signature ? `<br><small><a href="${esc(solscanTx(b.signature))}" target="_blank" rel="noopener">first buy tx ↗</a></small>` : ''}
+    </div>
+    <button type="button" class="btn ghost" data-watch-wallet="${esc(b.buyer)}" data-watch-label="early buyer">👁 Watch</button></div>`).join('');
+  return `<h3>Early-buyer sniper window <span class="muted">(Phase 7, pattern not proof)</span></h3>
+    ${cardsHtml([['Early buyers', String(early.buyerCount), '', early.buyCount + ' buy(s) parsed'],
+      ['Top-1 / top-5 share', early.top1Share.toFixed(1) + '% / ' + early.top5Share.toFixed(1) + '%', early.clustered ? 'warn' : '', 'of early buy amount'],
+      ['Max buys in one slot', String(early.maxSameSlot), early.maxSameSlot >= 3 ? 'warn' : '', early.within60Count + ' within 60s'],
+      ['Still top holders', String(early.stillTopCount), '', 'overlap with RugCheck top list']])}
+    <p class="hint">${esc(early.verdict)}</p>${rows}
+    <p class="hint">${esc(early.bounds || '')}</p>`;
+}
+
+/* ---- Scoreboard auto-outcome judging (pure) ---- */
+function judgeAlertOutcome(alert, later) {
+  if (!alert || !later || !(later.at > alert.at))
+    return { kind: 'unresolved', leadHours: null,
+      outcome: 'unresolved — no later scan of this mint on this device' };
+  const leadHours = (later.at - alert.at) / 3600000;
+  const priceDrop = Number.isFinite(alert.priceUsd) && alert.priceUsd > 0 &&
+    Number.isFinite(later.priceUsd)
+    ? (later.priceUsd - alert.priceUsd) / alert.priceUsd * 100 : null;
+  const liqDrop = Number.isFinite(alert.liquidityUsd) && alert.liquidityUsd > 0 &&
+    Number.isFinite(later.liquidityUsd)
+    ? (later.liquidityUsd - alert.liquidityUsd) / alert.liquidityUsd * 100 : null;
+  const danger = (Number.isFinite(later.risk) && later.risk >= 60) ||
+    (priceDrop !== null && priceDrop <= -30) ||
+    (liqDrop !== null && liqDrop <= -50);
+  const moveNote = [priceDrop !== null ? 'price ' + fmtPct(priceDrop) + ' since alert' : null,
+    liqDrop !== null ? 'liquidity ' + fmtPct(liqDrop) + ' since alert' : null]
+    .filter(Boolean).join(', ');
+  if (danger)
+    return { kind: 'caught', leadHours, priceDrop, liqDrop,
+      outcome: `caught — later scan risk ${later.risk ?? '—'}/100${moveNote ? ' (' + moveNote + ')' : ''}; danger confirmed after the alert` };
+  if (Number.isFinite(later.risk) && later.risk < 40)
+    return { kind: 'false-alarm', leadHours, priceDrop, liqDrop,
+      outcome: `possible false alarm — later scan risk ${later.risk}/100${moveNote ? ' (' + moveNote + ')' : ''}; kept on board, not hidden` };
+  return { kind: 'unresolved', leadHours, priceDrop, liqDrop,
+    outcome: `unresolved — later scan risk ${later.risk ?? '—'}/100 still elevated${moveNote ? ' (' + moveNote + ')' : ''}; neither confirmed danger nor cleared` };
+}
+
 /* ===================== 12 sophisticated modules ===================== */
 /* Every roadmap item is tappable. Live/partial items jump to the working
    feature; planned items open an honest detail screen saying they are not
@@ -3488,22 +4119,22 @@ const ROADMAP_MODULES = [
   {
     id: 'dev-reputation', number: 1, title: 'Dev Reputation Score',
     status: 'partial', statusLabel: 'Partial · heuristic runs live',
-    phase: 'v1.5 heuristic live → Phase 2–3 full launch history',
-    summary: 'Caution score from observed wallet behaviour today; full launch history is not built yet.',
+    phase: 'Phase 7 bounded launch history live → indexed sell-speed/holder outcomes next',
+    summary: 'Caution score from observed behaviour plus a bounded launch-history sample (DAS creator/authority, DexScreener outcomes).',
     does: 'Scores how cautiously to treat a dev wallet. The full version will show past launches, collapses, sell speed and holder outcomes so a serial rugger is flagged when a new coin is pasted.',
-    dataSource: 'Today: parsed recent wallet transactions from Solana public RPC. Full version: Helius indexed creation/swap history plus DexScreener price and liquidity history for past launches.',
-    liveNow: 'A 0–100 reputation heuristic appears in every Wallet scan, based on swap-like sells, distributions, revival after silence, burst activity and emptied-wallet signals — with per-factor evidence.',
-    unlocks: 'The Helius server proxy and indexed history unlock creator linkage across launches. Attribution will stay confidence-labelled; a shared funder alone will never be presented as proof of the same operator.',
+    dataSource: 'Parsed recent wallet transactions plus Helius DAS getAssetsByCreator/getAssetsByAuthority through the SOLWATCH proxy (latest 20 assets per lookup, fungible outcomes DexScreener-checked in batch), with a bounded parsed-transaction mint-creation fallback if DAS is unavailable.',
+    liveNow: 'Wallet scans show the behaviour heuristic; this screen adds Phase 7 launch history: created assets from DAS creator/authority lookups, each fungible launch classified still trading (≥$10k deepest-pool liquidity) / illiquid / no pair found, folded into the caution score only with ≥3 checked launches. No pair found is never called a rug, and the sample bounds are stated on screen.',
+    unlocks: 'Sell-speed per launch, holder outcomes, and launches under other wallets need deeper indexed history. Attribution stays confidence-labelled; a shared funder alone is never proof of the same operator.',
     action: { view: 'wallet', label: 'Open live reputation in Wallet →' },
   },
   {
     id: 'bundle-sniper', number: 2, title: 'Bundle & sniper detection',
     status: 'partial', statusLabel: 'Partial · burst heuristic + tappable insider graph live',
-    phase: 'Phase 5 visual insider graph live → indexed funding tracing next',
+    phase: 'Phase 7 early-buyer window (young tokens) live → indexed funding tracing next',
     summary: 'Same-block, same-funder launch buyers and their hidden share of supply.',
     does: 'Finds wallets that bought in the launch block or first seconds and were funded from one source, then shows their combined supply share as a pattern with transaction evidence.',
     dataSource: 'Today: earliest mint signatures from Solana public RPC (bounded paging) plus RugCheck top holders, creator field and insider networks (parsed defensively; unrecognised shape = UNKNOWN edges). Full version: Helius parsed transactions around pool creation at slot level, funding-source tracing and holder balances.',
-    liveNow: 'Token scans and this screen run the launch-burst heuristic (max tx in one slot, tx within 5 slots/10s/60s, failed share) when the window covers launch, and draw a tappable insider graph: token centre, top-holder/creator/candidate nodes with holds/creator/candidate edges, and red co-membership edges where RugCheck insider networks parse. Tap any wallet node to watch it or open Solscan. It never names a bundler or claims a bundle share, identity, or collusion; busy/old tokens and unrecognised network shapes say so plainly.',
+    liveNow: 'Token scans and this screen run the launch-burst heuristic when the window covers launch, draw the tappable insider graph, and (Phase 7, this screen) run an early-buyer sniper window for young tokens inside strict bounds — first tx reached, ≤300 total mint signatures, first tx ≤14d old, earliest 20 txs parsed: signer buy evidence only (pool vaults excluded), buyer count, top-1/top-5 share of early buy amount, same-slot/60s clustering, still-top-holder overlap. Outside the bounds it refuses with the reason stated. It never names a bundler or claims identity/collusion.',
     unlocks: 'Full bundle detection needs the Helius proxy/indexed history plus launch-transaction decoding and funding-source tracing. Public RPC paging is too slow and rate-limited for busy launches.',
     action: { view: 'scan', label: 'Open bundle heuristic in Scan →' },
   },
@@ -3565,12 +4196,12 @@ const ROADMAP_MODULES = [
   {
     id: 'launchpad-graduation', number: 8, title: 'Launchpad graduation watch',
     status: 'partial', statusLabel: 'Partial · graduation stage live',
-    phase: 'Phase 4 stage detection live → curve % needs launchpad API',
+    phase: 'Phase 7 GeckoTerminal pools + Pump.fun attempt live → curve % only if the pad reports it',
     summary: 'Bonding-curve progress with dev behaviour scored before migration.',
     does: 'Tracks launchpad coins approaching bonding-curve completion/graduation and scores the dev wallet’s behaviour before liquidity migrates to a DEX pool.',
-    dataSource: 'RugCheck launchpad/deployPlatform fields plus DexScreener pool types. Pump.fun public API refuses requests, so no bonding-curve percentage is invented.',
-    liveNow: 'Runs live on this screen and in token scans: pre-graduation vs graduated/migrated vs no-launchpad-evidence stage with pool evidence.',
-    unlocks: 'Exact curve progress needs a working launchpad API/account decoder per pad; dev scoring already runs via module 1.',
+    dataSource: 'RugCheck launchpad/deployPlatform fields, DexScreener pool types, GeckoTerminal token pools (public API, verified live), and one Pump.fun API attempt for pump-evidenced tokens. Pump.fun refused 404/530 on 23 Dec 2026, so bonding-curve % shows only if Pump.fun itself returns a progress number.',
+    liveNow: 'Runs live on this screen and in token scans: pre-graduation vs graduated/migrated (incl. PumpSwap) vs no-launchpad-evidence stage, pool count/multi-pool, deepest GeckoTerminal reserve, oldest pool age, and graduation evidence links. UNKNOWN states labelled; no curve % invented.',
+    unlocks: 'Exact curve progress needs a working launchpad API/account decoder per pad; dev launch history runs via module 1.',
     action: { view: 'scan', label: 'Open in Scan →' },
   },
   {
@@ -3609,11 +4240,11 @@ const ROADMAP_MODULES = [
   {
     id: 'alert-lead-time-scoreboard', number: 12, title: 'Alert lead-time scoreboard',
     status: 'partial', statusLabel: 'Partial · on-device scoreboard live',
-    phase: 'Phase 4 on-device live → public track record next',
+    phase: 'Phase 7 auto-outcomes live → public track record next',
     summary: 'How early warnings fired versus actual dumps — including misses and false alarms.',
     does: 'Publishes SOLWATCH’s warning track record: alert time, outcome, lead time, misses and false alarms, using an outcome definition fixed in advance.',
-    dataSource: 'Stored on-device alerts (with mint subject) judged against later scans of the same mint: risk state and lead time to re-scan.',
-    liveNow: 'Runs live on this screen: every stored alert with outcome or honestly unresolved; false alarms stay on the board, unresolved never counted as wins.',
+    dataSource: 'Stored on-device alerts judged against later scans of the same mint. Phase 7 Live Watch token alerts record price/risk/liquidity at alert time; outcome = caught (later risk ≥60, price ≤−30%, or liquidity ≤−50%), possible false alarm (later risk <40 without collapse), or unresolved.',
+    liveNow: 'Runs live on this screen: caught / possible-false-alarm / unresolved counts plus every stored alert with its judged outcome and lead time. False alarms stay on the board; unresolved (incl. still-elevated) is never counted as a win. On-device only.',
     unlocks: 'Public scoreboard needs persistent server-side alerts plus a fixed outcome definition from price/liquidity history.',
     action: { view: 'alerts', label: 'Open alerts feed →' },
   },
@@ -3661,9 +4292,16 @@ function moduleRunnerHtml(m) {
 const cardsHtml = (cards) => `<div class="cards">${cards.map((c) =>
   `<div class="card"><label>${esc(c[0])}</label><div class="big ${c[2] || ''}">${esc(c[1])}</div><small>${esc(c[3] || '')}</small></div>`).join('')}</div>`;
 async function tokenBundle(mint) {
-  const [dex, rc] = await Promise.all([fetchDexScreener(mint), fetchRugCheck(mint)]);
-  return { dex, rc, lock: lpLockAnalysis(rc), insider: insiderAnalysis(rc),
-    launchpad: launchpadAnalysis(rc, dex) };
+  const [dex, rc, gecko] = await Promise.all([fetchDexScreener(mint),
+    fetchRugCheck(mint), fetchGeckoTokenPools(mint)]);
+  const pumpEvidence = /pump$/i.test(mint) ||
+    (rc && (/pump/i.test(rc.launchpad || '') ||
+      /pump/i.test(rc.deployPlatform || ''))) ||
+    (dex && dex.pairs.some((p) => /pump/i.test(p.dexId || '')));
+  const pump = pumpEvidence ? await fetchPumpCoin(mint) : null;
+  return { dex, rc, gecko, pump, lock: lpLockAnalysis(rc),
+    insider: insiderAnalysis(rc),
+    launchpad: launchpadAnalysis(rc, dex, gecko, pump) };
 }
 async function runModuleLive(m) {
   const out = document.querySelector('#moduleRunResult');
@@ -3685,7 +4323,9 @@ async function runModuleLive(m) {
     if (m.id === 'alert-lead-time-scoreboard') {
       const board = alertScoreboard(Alerts.read(), MemoryStore.read().scans);
       out.innerHTML = cardsHtml([['Alerts stored', String(board.total), '', 'on this device'],
-        ['With later scan', String(board.resolvedCount), '', 'judgeable outcomes'],
+        ['Caught', String(board.caught), board.caught ? 'good' : '', 'danger confirmed after alert'],
+        ['Possible false alarms', String(board.falseAlarms), board.falseAlarms ? 'warn' : '', 'kept on board'],
+        ['Unresolved', String(board.unresolved), '', 'never counted as wins'],
         ...board.bySeverity.map((s) => [s.sev, String(s.n), '', 'alerts'])]) +
         `<p class="hint">${esc(board.verdict)}</p>` +
         board.rows.slice(0, 10).map((r) => `<div class="alert ${esc(r.severity)}">
@@ -3711,7 +4351,13 @@ async function runModuleLive(m) {
         { programId: 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA' }, { encoding: 'jsonParsed' }]);
         holdingsCount = (h.value || []).filter((a) =>
           a.account.data.parsed.info.tokenAmount.uiAmount > 0).length; } catch { /* unknown */ }
-      const rep = devReputation({ activity: act, classified, holdingsCount, sol: bal.value / 1e9 });
+      let launchHistory = null;
+      if (m.id === 'dev-reputation') {
+        try { launchHistory = await fetchLaunchHistory(addr); }
+        catch { launchHistory = null; }
+      }
+      const rep = devReputation({ activity: act, classified, holdingsCount,
+        sol: bal.value / 1e9, launchHistory });
       let extra = '';
       if (m.id === 'cross-chain-dev-watch') {
         const bscAddr = ((document.querySelector('#moduleBscInput') || {}).value || '').trim() ||
@@ -3731,7 +4377,11 @@ async function runModuleLive(m) {
         ['Activity', act.score + '/100', '', act.verdict],
         ['Holdings', String(holdingsCount), '', 'SPL positions > 0']]) +
         rep.factors.map((f) => `<div class="factor"><div class="row"><strong>${esc(f.name)}</strong><span>${f.points} pts</span></div><p>${esc(f.evidence)}</p></div>`).join('') +
-        `<p class="hint">${esc(rep.disclaimer)} Transfer ≠ sale in every classification above.</p>` + extra;
+        `<p class="hint">${esc(rep.disclaimer)} Transfer ≠ sale in every classification above.</p>` +
+        (launchHistory ? launchHistoryHtml(launchHistory)
+          : m.id === 'dev-reputation'
+            ? '<div class="empty">Launch history could not be fetched this run (DAS and fallback both failed) — scored without it, not assumed clean.</div>' : '') + extra;
+      bindLaunchScanButtons(out);
       return;
     }
     // Token modules. Analyst first: compare/unknown questions can be
@@ -3759,13 +4409,15 @@ async function runModuleLive(m) {
       const bundle = bundleHeuristic({ sigs: earliest.earliestWindow,
         pairCreatedAt: dex && dex.deepest.pairCreatedAt ? dex.deepest.pairCreatedAt / 1000 : null,
         reachedStart: earliest.reachedStart });
-      out.innerHTML = bundleHtml(bundle) + cardsHtml([
+      const early = await fetchEarlyBuyers(addr, earliest, rc);
+      out.innerHTML = bundleHtml(bundle) + earlyBuyerHtml(early, symbol) + cardsHtml([
         ['Insider-flagged top holders', insider.available ? insider.insiderCount + ' (' + insider.insiderPct.toFixed(2) + '%)' : '—', insider.insiderCount ? 'bad' : 'good', 'RugCheck graph'],
         ['Top-10 share', insider.available ? insider.top10Pct.toFixed(1) + '%' : '—', '', 'RugCheck top holders'],
         ['Graph insiders', insider.graphInsiders === null || insider.graphInsiders === undefined ? '—' : String(insider.graphInsiders), '', 'detected networks: ' + (insider.networkCount ?? '—')]]) +
         `<p class="hint">${esc(insider.verdict)} <a href="${esc(rugcheckUrl(addr))}" target="_blank" rel="noopener">RugCheck receipt ↗</a></p>` +
         insiderGraphHtml(buildInsiderGraph({ mint: addr, symbol, rc }), 'module-bundle');
       bindInsiderGraph(out, 'module-bundle', symbol);
+      bindWatchButtons(out, symbol);
       return;
     }
     if (m.id === 'fresh-wallet-cluster') {
@@ -3812,9 +4464,12 @@ async function runModuleLive(m) {
     if (m.id === 'launchpad-graduation') {
       out.innerHTML = cardsHtml([['Stage', launchpad.stage, '', 'evidence-based'],
         ['Launchpad', launchpad.launchpad || launchpad.deployPlatform || 'none found', '', 'RugCheck'],
-        ['Pools', launchpad.dexIds.join(', ') || 'none', '', 'DexScreener'],
-        ['Liquidity', dex && dex.deepest.liquidity ? fmtUsd(dex.deepest.liquidity.usd) : '—', '', 'deepest pool']]) +
-        `<p class="hint">${esc(launchpad.verdict)} Dev check: paste the creator wallet into module #1 / Wallet watch. <a href="${esc(rugcheckUrl(addr))}" target="_blank" rel="noopener">Receipt ↗</a></p>`;
+        ['Pools observed', String(launchpad.poolCount || 0), launchpad.multiPool ? 'warn' : '', (launchpad.dexIds.join(', ') || 'none') + ' · DexScreener+GeckoTerminal'],
+        ['Deepest reserve (Gecko)', launchpad.deepestReserveUsd !== null && launchpad.deepestReserveUsd !== undefined ? fmtUsd(launchpad.deepestReserveUsd) : 'UNKNOWN', '', launchpad.geckoReason || 'GeckoTerminal token pools'],
+        ['Oldest pool age', launchpad.deepestPoolAgeDays !== null && launchpad.deepestPoolAgeDays !== undefined ? (launchpad.deepestPoolAgeDays < 1 ? Math.round(launchpad.deepestPoolAgeDays * 24) + 'h' : launchpad.deepestPoolAgeDays.toFixed(1) + 'd') : 'UNKNOWN', '', launchpad.oldestPoolAt ? fmtDate(launchpad.oldestPoolAt) : 'no pool time evidence'],
+        ['Bonding-curve %', launchpad.curveProgressPct !== null && launchpad.curveProgressPct !== undefined ? launchpad.curveProgressPct.toFixed(1) + '%' : 'UNKNOWN', '', launchpad.curveProgressPct !== null && launchpad.curveProgressPct !== undefined ? 'reported by Pump.fun API' : 'not reported by the pad — not invented'],
+        ['Liquidity', dex && dex.deepest.liquidity ? fmtUsd(dex.deepest.liquidity.usd) : '—', '', 'DexScreener deepest pool']]) +
+        `<p class="hint">${esc(launchpad.verdict)} Dev check: paste the creator wallet into module #1 for launch history. <a href="${esc(rugcheckUrl(addr))}" target="_blank" rel="noopener">RugCheck receipt ↗</a> · <a href="https://www.geckoterminal.com/solana/tokens/${esc(addr)}" target="_blank" rel="noopener">GeckoTerminal pools ↗</a></p>`;
       return;
     }
     if (m.id === 'dump-replay') {
@@ -4013,6 +4668,12 @@ if (typeof module !== 'undefined' && module.exports) {
     ANALYST_CAPABILITIES, buildCompareSummary, buildWhatChanged,
     buildInsiderAnswer, reportCardModel, reportCardText,
     funderCandidateFromTx, groupCommonFunders,
+    parseDasAssets, mergeLaunchRows, classifyLaunchOutcome,
+    summarizeLaunchHistory, launchHistoryFactor, mintCreationsFromTx,
+    parseGeckoTokenPools, parsePumpCoin, earlyBuyerBounds,
+    extractEarlyBuys, earlyBuyerAnalysis, judgeAlertOutcome,
+    LAUNCH_HISTORY_LIMIT, EARLY_BUYER_MAX_TOTAL_SIGS,
+    EARLY_BUYER_MAX_AGE_DAYS, EARLY_BUYER_PARSED_CAP,
     ROADMAP_MODULES, mekoToolCall, parseMekoResult };
 }
 
