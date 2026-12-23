@@ -10,8 +10,13 @@ indexed history · **Phase 3** = detection partials · **Phase 4 (23 Dec, v1.8)*
 all 12 modules run live on their detail screens (RugCheck + DexScreener + RPC +
 on-device memory): 3 live, 9 partial, 0 planned · **Phase 5 (23 Dec, v1.9)** =
 evidence depth shipped (visual insider graph, true holder snapshots, replay
-price context; statuses unchanged 3/9/0) · **Phase 6** = streaming,
-notifications, public track record, point-in-time backtesting.
+price context; statuses unchanged 3/9/0) · **Phase 6 (23 Dec, v2.0)** =
+Live Watch while the app stays open (sequential watchlist re-checks,
+signature dedupe, browser notifications with permission — explicitly not a
+24/7 server), Analyst compare/what-changed/insiders, shareable PNG risk
+report card, bounded common-funder check; statuses unchanged 3/9/0.
+Remaining Phase 6+: server streaming/webhooks, Telegram, public track
+record, point-in-time backtesting.
 
 ---
 
@@ -49,10 +54,15 @@ notifications, public track record, point-in-time backtesting.
   (Helius), wallet-age distribution vs supply share.
 - **Feasibility:** Moderate. Owner resolution and wallet-age checks for top 50–100 holders need
   Helius; public RPC largest-accounts alone gives token accounts, not owners or ages.
-- **Phase:** **Phase 3 sample check shipped (partial)** — top-6 largest accounts
-  owner-resolved via public RPC, bounded earliest-signature paging per owner,
-  fresh = ≤14d (lower-bound ages never counted fresh), alarm ≥3 fresh & ≥10% or
-  ≥2 fresh & ≥20%, sample-limited and labelled. Full top-50–100 ages: Helius.
+- **Phase:** **Phase 3 sample check + Phase 6 common-funder check shipped
+  (partial)** — top-6 largest accounts owner-resolved via public RPC, bounded
+  earliest-signature paging per owner, fresh = ≤14d (lower-bound ages never
+  counted fresh), alarm ≥3 fresh & ≥10% or ≥2 fresh & ≥20%, sample-limited and
+  labelled. Phase 6 adds a bounded funder lookup for fresh holders (max 4
+  owners, 1 earliest-tx fetch each, sequential, 1h cache): SOL-transfer source /
+  account creator / fee payer (labelled by strength), grouped at 2+ sharing a
+  candidate with combined % — pattern, not proof (exchanges/launchpads fund
+  many wallets), UNKNOWN when unreachable. Full top-50–100 ages: Helius.
 
 ## 4. Smart-money overlap
 - **Idea:** When wallets with proven win records buy a coin while its dev distributes,
@@ -128,9 +138,13 @@ notifications, public track record, point-in-time backtesting.
   evidence IDs; no free-form blockchain "facts".
 - **Feasibility:** Feasible once evidence is stored server-side (Phase 2 proxy/store).
   Guardrail: if evidence is missing, the analyst says so instead of guessing.
-- **Phase:** **Phase 4 receipts analyst shipped (partial, rule-based)** — answers
-  only from live evidence lines, each receipt-linked; explicitly not an LLM.
-  LLM over server evidence store: Phase 5.
+- **Phase:** **Phase 4 receipts analyst + Phase 6 deepening shipped (partial,
+  rule-based)** — answers only from live evidence lines, each receipt-linked;
+  explicitly not an LLM. Phase 6 adds compare <mintA> vs <mintB> (side-by-side
+  factor rows, UNKNOWN never filled), what-changed (holder-snapshot diff +
+  score/liquidity/holder deltas vs last full scan, honest baseline), and
+  insiders/biggest-holders answers; unknown questions get an honest capability
+  list. LLM over server evidence store: later.
 
 ## 11. Exposure guard
 - **Idea:** Rank the coins you hold/watch by current danger, so the riskiest position is always on top.
@@ -176,6 +190,15 @@ notifications, public track record, point-in-time backtesting.
    (defensive network parsing, UNKNOWN where shape unrecognised), #6 true
    on-device top-holder snapshots with entered/left/share diffs, #9 GeckoTerminal
    OHLCV price alignment (no look-ahead). Statuses unchanged: 3 live, 9 partial.
-6. **Phase 6:** streaming/webhooks, Telegram/push alerts (needs Divine's bot),
-   derived smart-money PnL, point-in-time replay/backtesting, LLM analyst,
-   public scoreboard, Meko-shared snapshots once its datapack provisions.
+6. **Phase 6 (v2.0, 23 Dec):** Live Watch shipped — while-open sequential
+   watchlist re-checks (default 120s, countdown/last-check shown, hidden tab
+   pauses, errors shown and retried), signature-deduped sell-like/transfer/
+   liquidity-ish/revival alerts with evidence, token risk-jump alerts,
+   browser notifications only with permission granted from the toggle tap,
+   first-check baselining so old activity never alerts. Plus Analyst
+   compare/what-changed/insiders, PNG + text risk report card (UNKNOWN for
+   missing fields), and the bounded common-funder check (#3). Statuses
+   unchanged: 3 live, 9 partial. Still ahead: server streaming/webhooks for
+   true 24/7, Telegram/push alerts (needs Divine's bot), derived smart-money
+   PnL, point-in-time replay/backtesting, LLM analyst, public scoreboard,
+   Meko-shared snapshots once its datapack provisions.
