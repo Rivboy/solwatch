@@ -1,5 +1,5 @@
-// SOLWATCH — Helius key proxy (Cloudflare Worker)
-// Code only: not deployed. Key lives in the HELIUS_API_KEY encrypted secret.
+// SOLWATCH — Helius + Meko key proxy (Cloudflare Worker)
+// Keys live only in HELIUS_API_KEY / MEKO_API_KEY encrypted secrets.
 // See PROXY.md for design rules.
 
 const ALLOWED_METHODS = new Set([
@@ -49,18 +49,63 @@ function jsonError(status, message) {
   );
 }
 
+
+const MEKO_TOOLS = new Set(["memory_add", "memory_search", "datapack_list"]);
+const DEFAULT_ORIGINS = ["https://solwatch.pages.dev"];
+
+function corsHeaders(origin, allowed) {
+  return allowed.includes(origin) ? {
+    "Access-Control-Allow-Origin": origin,
+    "Access-Control-Allow-Methods": "POST, OPTIONS",
+    "Access-Control-Allow-Headers": "Content-Type",
+    "Vary": "Origin",
+  } : {};
+}
+
+// One MCP tools/call per request: proxy performs initialize handshake
+// internally (session id never reaches browser), then forwards only
+// allowlisted tools. Returns upstream Response.
+async function mekoCall(env, payload) {
+  const headers = {
+    "Content-Type": "application/json",
+    "Accept": "application/json, text/event-stream",
+    "Authorization": `Bearer ${env.MEKO_API_KEY}`,
+  };
+  const init = await fetch("https://mcp.mekodata.ai/mcp", {
+    method: "POST", headers,
+    body: JSON.stringify({ jsonrpc: "2.0", id: 0, method: "initialize",
+      params: { protocolVersion: "2025-03-26", capabilities: {},
+        clientInfo: { name: "solwatch-proxy", version: "1.8" } } }),
+  });
+  const session = init.headers.get("Mcp-Session-Id");
+  if (session) headers["Mcp-Session-Id"] = session;
+  await init.text().catch(() => "");
+  if (session) {
+    await fetch("https://mcp.mekodata.ai/mcp", { method: "POST", headers,
+      body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) })
+      .then((r) => r.text()).catch(() => "");
+  }
+  return fetch("https://mcp.mekodata.ai/mcp", {
+    method: "POST", headers,
+    body: JSON.stringify({ jsonrpc: "2.0", id: payload.id ?? 1,
+      method: "tools/call",
+      params: { name: payload.params.name, arguments: payload.params.arguments || {} } }),
+  });
+}
+
 export default {
   async fetch(request, env) {
-    if (request.method !== "POST") return jsonError(405, "POST only");
-
-    const allowedOrigins = (env.ALLOWED_ORIGINS || "")
-      .split(",")
-      .map((s) => s.trim())
-      .filter(Boolean);
+    const allowedOrigins = [...DEFAULT_ORIGINS, ...(env.ALLOWED_ORIGINS || "")
+      .split(",").map((s) => s.trim()).filter(Boolean)];
     const origin = request.headers.get("Origin") || "";
-    if (allowedOrigins.length && !allowedOrigins.includes(origin)) {
-      return jsonError(403, "Origin not allowed");
+    const cors = corsHeaders(origin, allowedOrigins);
+    if (request.method === "OPTIONS") {
+      return allowedOrigins.includes(origin)
+        ? new Response(null, { status: 204, headers: cors })
+        : jsonError(403, "Origin not allowed");
     }
+    if (request.method !== "POST") return jsonError(405, "POST only");
+    if (!allowedOrigins.includes(origin)) return jsonError(403, "Origin not allowed");
 
     const ip = request.headers.get("CF-Connecting-IP") || "unknown";
     if (rateLimited(ip)) return jsonError(429, "Rate limited — slow down");
@@ -75,6 +120,17 @@ export default {
       return jsonError(400, "Invalid JSON");
     }
     if (Array.isArray(payload)) return jsonError(400, "Batch requests not allowed");
+    if (new URL(request.url).pathname === "/meko") {
+      if (!payload || payload.method !== "tools/call" ||
+          !payload.params || !MEKO_TOOLS.has(payload.params.name)) {
+        return jsonError(403, "Meko tool not allowed");
+      }
+      if (!env.MEKO_API_KEY) return jsonError(500, "Meko proxy not configured");
+      const up = await mekoCall(env, payload);
+      return new Response(up.body, { status: up.status, headers: {
+        "Content-Type": up.headers.get("Content-Type") || "application/json",
+        "Cache-Control": "no-store", ...cors } });
+    }
     if (!payload || typeof payload.method !== "string" || !ALLOWED_METHODS.has(payload.method)) {
       return jsonError(403, "Method not allowed");
     }
@@ -97,7 +153,7 @@ export default {
     // Pass status/body through honestly; never cache chain data.
     return new Response(upstream.body, {
       status: upstream.status,
-      headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+      headers: { "Content-Type": "application/json", "Cache-Control": "no-store", ...cors },
     });
   },
 };

@@ -67,3 +67,17 @@ public-RPC fallback labelled in UI.
 Free plan: 1M credits/month, 10 req/s. A token scan ≈ 6–10 RPC calls, a
 wallet scan ≈ 8. Even 1,000 scans/day ≈ 10k calls/day — well inside budget.
 The rate limit above protects against one abuser draining it.
+
+## Meko shared-memory route (`POST /meko`)
+
+Same Worker, second secret: `MEKO_API_KEY` (encrypted secret, pasted by
+Divine in Cloudflare dashboard — never in chat/repo/browser code).
+Browser sends MCP `tools/call` JSON-RPC to `/meko`; Worker enforces origin
+allowlist (default `https://solwatch.pages.dev` + `ALLOWED_ORIGINS`), rate
+limit, 64 KB cap, and a tool allowlist — only `memory_add`,
+`memory_search`, `datapack_list`. Destructive tools (delete/promote/etc.)
+are refused. Worker performs the MCP `initialize` handshake internally
+(session id stays server-side) and forwards to
+`https://mcp.mekodata.ai/mcp` with `Authorization: Bearer <secret>`.
+Missing secret → `500 Meko proxy not configured`; app then labels memory
+"local only" and keeps working from its on-device cache.
