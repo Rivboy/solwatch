@@ -180,11 +180,11 @@ Record on phone, portrait, real live data. Voiceover throughout + music, verify 
 - [x] ContextCon: HackerEarth registration done (solo); Meko account + proxy wiring done
 - [ ] Meko datapack provisioning (stuck 23 Dec 2026, feedback sent) → fresh key into
   Cloudflare secret → verify datapack_list/memory_add/memory_search before claiming Meko live
-- [ ] Phase 8 go-live: KV namespace created + bot @Solwatch_alert_bot
-  created + username set in app.js (23 Dec 2026) → Divine pastes
-  token/webhook secret into Cloudflare secrets → POST
-  /watch/setup-webhook (self-registers from env) → /start → code →
-  register test wallet → Telegram alert received (only then claim 24/7)
+- [x] Phase 8 backend live 23 Dec 2026: KV + @Solwatch_alert_bot +
+  secrets pasted by Divine + webhook self-registered + health
+  configured:true + pairing/register/`/status` verified (1 wallet).
+  First movement alert pending a registered wallet transacting;
+  checks about every 2 minutes, never claimed instant.
 - [ ] Screenshots: token report, wallet classification, agents panel, market board
 - [ ] Final go-ahead from Divine before submitting anywhere
 
