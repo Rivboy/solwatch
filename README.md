@@ -1,0 +1,268 @@
+# SOLWATCH — Solana Developer & Insider Early-Warning Intelligence
+
+> Know what the wallets behind a token are doing before you decide what to do with your position.
+
+SOLWATCH is an on-chain intelligence platform for Solana traders. Paste a token mint
+or a dev/insider wallet and it investigates authorities, holder concentration, liquidity,
+recent activity and exit-preparation signals — with a Solscan evidence link for every claim.
+
+**Product decisions (locked):** complete scope · web platform · alerts only (no auto-trading) ·
+audience: traders. Built in honest phases: v1 is a real-data core on free public APIs,
+with no fake data anywhere.
+
+## Core honesty rules
+
+1. **Transfer ≠ sale.** A transaction is labelled *swap-like (sell evidence)* only when parsed
+   balance changes show tokens out **and** another asset in, in the same transaction.
+   Tokens out with nothing back = *transfer out / distribution* (treasury, another wallet,
+   liquidity, burn — unknown). Every classification shows its evidence and signature.
+2. **Risk score ≠ rug probability.** The 0–100 score is observed risk with transparent
+   per-factor weights and evidence. Unknown data scores neutral-mid and lowers confidence —
+   it never silently scores zero.
+3. **No fabricated numbers.** If a source is rate-limited, the UI says so and the confidence
+   label drops. Cached market data is labelled with its age. There is no demo data presented
+   as live.
+4. **Read-only.** SOLWATCH never asks for a seed phrase, private key, or wallet connection.
+
+## What v1 does (live, no keys, no signups)
+
+### Token intelligence scanner (Modules A + G)
+- Validates the address as a real 32-byte base58 public key before any request.
+- Reads the mint account (`getAccountInfo`, jsonParsed): **mint authority, freeze authority,
+  decimals, supply** — and rejects non-mint addresses with a clear message.
+- `getTokenSupply` + `getTokenLargestAccounts`: top-1 / top-10 concentration % and an HHI
+  lower bound. Largest accounts include DEX pool vaults, so concentration is labelled an
+  **upper bound**.
+- DexScreener public API: name/symbol, price, 24h change, deepest-pool liquidity, pair count,
+  24h buys vs sells, pool creation time.
+- Recent mint signatures with success/failure and Solscan links.
+- **Evidence-based risk score (0–100):** authority 25 · holder concentration 30 ·
+  liquidity depth 20 · sell pressure 15 · token age 10. Category (Low observed → Critical),
+  confidence (High/Medium/Low from data completeness), factor bars with written evidence.
+- One-tap investigation JSON export + copyable summary.
+
+### Dev / wallet watch (Modules B + C + D, v1 slice)
+- SOL balance, non-zero token holdings (SPL Token + Token-2022 programs), last 20 signatures.
+- **Activity signal score** from recency, 24h/7d transaction counts and success rate,
+  with a Hot/Active/Warming/Cold verdict.
+- **Revival detection:** first transaction after >30 days of silence is flagged as a
+  critical alert — the dormant-rich-dev signal.
+- Last 6 transactions classified from `getTransaction` (jsonParsed) balance deltas:
+  swap-like / transfer out / receive (possible buy) / SOL move / other, each with evidence.
+- Optional label (e.g. "Weiner Doge dev") carried into alerts, notes and the watchlist.
+
+### Alerts feed (Module H, in-app)
+Generated only from real scan findings: authority not revoked, extreme concentration,
+thin liquidity, dormant wallet waking up, swap-like sell evidence, repeated distributions,
+risk-score jumps between scans. Severity levels: Critical / Warning / Info. Deduplicated,
+persisted on-device, each with an evidence link.
+
+### Shared-memory agents (ContextCon)
+Watcher, Risk and Memory agents write notes into one shared store after every scan.
+Memory recalls the previous scan of the same address and reports what changed
+(risk delta, concentration move, balance/activity move). Traders can add their own notes.
+Storage is localStorage today behind a `MemoryStore` interface — the marked swap point
+for Meko (`memory_add` / `memory_search` via a server proxy; API keys never in browser code).
+
+### Market board — 30 tokens that matter
+BTC, ETH, SOL, BNB, XRP, ADA, DOGE, TRX, LTC, AVAX, LINK, DOT, POL, NEAR, APT, SUI, ARB,
+OP, INJ, PEPE, WIF, BONK, JUP, RENDER, FET, TAO, TON, SHIB, UNI, AAVE — live price, 24h %,
+7-day sparkline and a Hot/Warming/Flat/Soft/Cooling tag from CoinGecko's public API.
+Breadth (x/30 green) is written into shared memory so wallet signals read against context.
+Fallback: last good board, labelled with its age; never silently faked.
+
+### Watchlist
+Every scanned token/wallet is pinned on-device for one-tap re-scan and change comparison.
+Seeded default: Weiner Doge dev (`2VFTHUvxpyBy1kbrygMresuqgTDV6LMX9Q9cYXqD7kCF`).
+
+## v1.5 additions (23 Dec 2026 — all 12 roadmap modules approved)
+
+Full phased plan for all 12 sophisticated modules (dev reputation, bundle/sniper
+detection, fresh-wallet clusters, smart-money overlap, liquidity lock countdown,
+holder churn, cross-chain watch, launchpad graduation, dump replay, AI Analyst
+with receipts, exposure guard, alert lead-time scoreboard): **[ROADMAP.md](ROADMAP.md)**.
+Shipped now, on real public data only:
+
+- **Cross-chain watch (#7):** optional BSC address on wallet watch — live BNB balance
+  (`eth_getBalance`) + outgoing tx count (`eth_getTransactionCount`) from public BSC RPC,
+  BscScan evidence link, saved with the watchlist entry. Solana↔BSC identity is
+  user-asserted, labelled as such. BSC token decoding is Phase 3.
+- **Holder churn proxy (#6):** mint-signature activity pace (tx/h, failed share, last
+  activity) on every token scan — labelled an activity proxy, **not** a holder-count
+  change. True churn needs holder snapshots (Phase 2).
+- **Exposure guard (#11):** watchlist tokens ranked by last risk score, riskiest first;
+  unscanned tokens labelled unknown, never assumed safe.
+- **Dev reputation heuristic (#1):** 0–100 caution score from this scan's observed
+  behaviour (swap-like sells, distributions, revival/dormancy, burst, emptied wallet)
+  with per-factor evidence — explicitly **not** launch history (Phase 2–3).
+
+## Phase 2 additions (23 Dec 2026 — quality build continues)
+
+- **Creator/dev discovery attempt (token scanner):** candidates surfaced from live
+  mint/freeze authorities, DexScreener pool facts (venue + creation time; pool address
+  explicitly *not* a person), and the earliest mint signature reachable by bounded
+  backwards paging (up to 3×1000 signatures) with its parsed actors (fee payer,
+  instruction authorities, mint-initialise/mint-to evidence). Each candidate carries a
+  High/Medium/Low confidence label + evidence + one-tap Watch. **Never claimed as proven
+  identity** — authorities can be multisigs/programs, fee payers can be launchpad/bundler
+  wallets, and busy tokens' windows won't reach true creation (labelled window-limited;
+  Helius indexed history is the full route). Live check 23 Dec: BONK authorities revoked,
+  1,000-signature page reached only hours back, candidates correctly Low confidence.
+- **Instruction-aware tx classification:** parsed top-level + inner instructions combined
+  with token/SOL balance deltas (fee-adjusted). Kinds: swap sell / swap buy (DEX program
+  evidence — Raydium, Pump.fun/PumpSwap, Jupiter, Orca, Meteora, Phoenix — raises
+  confidence to High), transfer out (never a sale), burn (burn instruction), liquidity-ish
+  add/remove (liquidity instruction evidence, labelled not-confirmed-withdrawal), receive /
+  possible buy, SOL move, failed, other. Every classification shows confidence + evidence
+  + instruction types. Buys no longer count as sell evidence in reputation/alerts.
+  Live check 23 Dec on Weiner Doge dev's last txs: transfer-out (400 of a token, not a
+  sale), small USDC receive, other interaction — no false sell.
+- **Coordinated-activity check (Alerts tab):** same-hour sell/transfer overlap across
+  watchlist wallets scanned in the last 7 days, from shared-memory classified-event
+  timestamps saved on each wallet scan. Clusters show wallets, kinds, window and tx
+  evidence links; alert + agent note fire on a cluster. Pattern only — market-wide moves
+  can synchronise unrelated wallets; never presented as proof of collusion.
+- Tests: `node scripts/test-phase2.mjs` (26 checks: classification incl. burn/liquidity/
+  buy-vs-sell/fee-only, creator candidates, coordinated clusters) +
+  `node scripts/test-v15.mjs` (23 checks).
+
+## Phase 3 additions (23 Dec 2026 — detection partials, real data only)
+
+- **Fresh-wallet cluster check (#3, partial):** every token scan owner-resolves a
+  bounded sample of the top-6 largest token accounts (`getMultipleAccounts`), then
+  pages each distinct owner's signatures (max 2×1000, cached 1h) for its earliest
+  reachable activity. Wallets ≤14 days old count as fresh; ages that paging could
+  not reach are lower bounds (labelled ≥) and never count as fresh. Alarm:
+  ≥3 fresh holding ≥10% of supply, or ≥2 fresh holding ≥20%. **Sample-limited**
+  and labelled as such — pool vaults/program accounts can appear in the sample,
+  and holders outside it are not checked. Full top-50–100 ages need Helius.
+- **Bundle/sniper heuristic (#2, partial):** same-slot / near-slot burst analysis
+  over the earliest reachable mint signatures, run **only** when the window covers
+  the launch (first tx reached, or window starts at/before pool creation). Shows
+  max tx in one slot, tx within 5 slots / 10s / 60s, failed share. Heuristic only:
+  signatures do not identify wallets or funding sources, so no bundler is named and
+  no bundle share is claimed. Busy/old tokens whose launch window cannot be paged
+  to say so plainly instead of running mid-life activity as a launch signal.
+- **Liquidity panel deepening (#5, partial):** deepest + total pool liquidity,
+  liquidity/market-cap ratio, pool age, 24h buys-vs-sells imbalance, volume
+  turnover, and a top-5 pairs table from DexScreener. **LP lock status is honestly
+  UNKNOWN** — DexScreener does not prove locks and no unlock date is invented.
+  The countdown still needs protocol-specific lock decoders.
+- Roadmap modules #2, #3 and #5 are now **partial** (tappable detail screens jump
+  to Scan); alerts fire on a flagged fresh cluster, a strong launch burst, and
+  liquidity under 1% of market cap. Tests: `node scripts/test-phase3.mjs` (23 checks).
+
+## Data sources (all free, no keys)
+
+| Source | Used for |
+|---|---|
+| Solana mainnet-beta public RPC | mint account, supply, largest holders, balances, signatures, parsed transactions, token accounts |
+| BSC public RPC (bsc-dataseed) | cross-chain BNB balance + outgoing tx count |
+| DexScreener public API | token name/symbol, price, liquidity, pairs, 24h buys/sells, pool age |
+| CoinGecko public API | 30-token market board + sparklines |
+
+RPC requests are queued sequentially with exponential backoff on HTTP 429/5xx and cached
+60s, because the public endpoint rate-limits heavy calls.
+
+## Phase 2 Helius wiring status (23 Dec 2026)
+
+- Helius free account created (1M credits/month, $0, no card) and the API key is connected
+  server-side in Muse as the `custom.helius` credential. Verified live 23 Dec 2026:
+  `getHealth` = ok, `getSlot` returned a live slot, and `getTokenLargestAccounts` for BONK
+  returned 20 accounts — the call that was HTTP 429-blocked on the public RPC now works.
+- The browser app must **never embed the Helius key** in client code. Wiring Helius into the
+  deployed SOLWATCH requires a small server-side proxy that holds the key and forwards
+  allowlisted RPC methods. Until that proxy exists, the static app keeps using the public
+  RPC with labelled fallbacks, and Helius is used server-side through Muse's connector
+  helper (`~/workspace/custom-connectors/custom.helius/bin/helius_rpc.py`).
+
+## Known limitations (honest)
+
+- `getTokenLargestAccounts` is aggressively rate-limited on the public RPC from shared IPs;
+  when it fails, concentration shows as unavailable and risk confidence drops to Medium/Low.
+  The connected Helius key removes this server-side; the browser app needs the proxy above
+  before it can use Helius directly.
+- Holder concentration uses token accounts and includes pool vaults — an upper bound,
+  labelled as such. Phase 3 owner-resolves a top-6 sample for the fresh-cluster check;
+  full owner resolution + vault exclusion still needs Helius.
+- Swap classification is balance-delta + instruction/program evidence, not full protocol
+  decoding; multi-hop routes can still misread and liquidity is labelled "liquidity-ish".
+  Protocol-specific decoders (exact pool/LP attribution) are Phase 3.
+- Creator discovery is a candidate attempt (authorities + bounded signature paging), not
+  proven attribution; busy/old tokens need Helius indexed history to reach creation.
+- Alerts are in-app/on-device in v1; Telegram push needs a bot + server (Phase 4).
+- Historical backtesting needs indexed history (Helius) — Phase 5.
+
+## Phased roadmap to the full spec
+
+1. **v1 (this build):** token scanner, wallet watch + classification, risk engine, alerts,
+   shared-memory agents, 30-token board, watchlist, report export.
+2. **Wallet intelligence (in progress):** creator/dev discovery attempt shipped (candidates +
+   confidence); next Helius proxy + indexed creation history, owner-resolved holders with
+   pool-vault exclusion, insider wallet relationship graph with supporting signatures.
+3. **Detection engine:** protocol-specific decoders (Raydium, Pump.fun, Jupiter routes),
+   confirmed-sell detection with % of holdings, coordinated-selling windows, liquidity
+   withdrawal detection, calibrated risk weights.
+4. **Live monitoring:** Helius webhooks/streaming, event queue with dedupe + reconciliation,
+   Telegram bot alerts with user thresholds, browser push.
+5. **Reports & backtesting:** shareable read-only report links, PDF export, historical
+   investigation replay with no look-ahead bias, precision/recall/lead-time measurement.
+6. **Production:** auth, rate limiting, audit logs, monitoring, deployment hardening.
+
+## Run it
+
+Static site — no build step.
+
+```bash
+cd solwatch
+python3 -m http.server 8000
+# open http://localhost:8000
+```
+
+## Verify live data paths
+
+```bash
+node --check app.js
+node scripts/test-v15.mjs # 23 unit tests: BSC validation/wei, churn, reputation, exposure
+node scripts/test-phase2.mjs # 26 unit tests: classification, creator candidates, coordination
+node scripts/test-phase3.mjs # 23 unit tests: fresh cluster, bundle heuristic, liquidity panel
+node scripts/test-roadmap.mjs # 17 checks: 12 tappable modules, honest statuses
+node scripts/verify.mjs   # BONK / POPCAT / WIF mints, wallet RPC shapes, CoinGecko 30
+```
+
+Verified 23 Dec 2026 from the build machine: BONK mint/freeze authority both `null`,
+decimals 5, supply 87,994,247,218,797.63, DexScreener 30 pairs, deepest Orca pool
+≈ $202K liquidity at $0.0000019. POPCAT authorities `null`, decimals 9,
+supply 979,929,731.25, deepest Raydium pool ≈ $1.91M. WIF mint returned
+`value: null` (not found) on mainnet-beta at verification time and is reported as such.
+CoinGecko returned all 30 board tokens. `getTokenLargestAccounts` returned HTTP 429
+from the build machine's shared IP — handled in-app as labelled unavailability.
+
+## Structure
+
+```
+solwatch/
+├── index.html          # dashboard: scanner, wallet watch, alerts, agents, watchlist, market
+├── styles.css          # premium dark institutional theme, responsive
+├── app.js              # RPC client, scanner, classifier, risk engine, agents, market
+├── scripts/verify.mjs  # live data-path verification
+├── scripts/test-v15.mjs # v1.5 pure-logic unit tests
+├── scripts/test-phase2.mjs # Phase 2 pure-logic unit tests
+├── scripts/test-phase3.mjs # Phase 3 pure-logic unit tests
+├── scripts/test-roadmap.mjs # roadmap detail/status checks
+├── ROADMAP.md          # all 12 approved modules, phased honestly
+├── README.md
+└── SUBMISSION.md
+```
+
+## App navigation (23 Dec 2026 redesign)
+
+SOLWATCH is a differentiated app, not one long scroll: six hash-routed
+sections — `#home` (overview, exposure guard, top alerts), `#market`
+(30-token board), `#scan` (token scanner + report), `#wallet` (dev wallet
+watch + BSC + reputation), `#watchlist`, `#alerts` (alerts feed,
+shared-memory agents, 12-module roadmap). Desktop gets a sidebar, mobile a
+bottom tab bar with an alerts badge; clicking a tab shows only that
+interface. Cross-links (watchlist re-scan, exposure scan, top-holding
+investigation) jump to the correct tab. PWA manifest/service worker/install
+prompt unchanged (shell cache bumped to v2).

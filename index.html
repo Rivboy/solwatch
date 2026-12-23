@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>SOLWATCH — Solana Developer & Insider Early-Warning Intelligence</title>
+<meta name="description" content="Paste a Solana token mint or dev wallet. SOLWATCH investigates authorities, holder concentration, liquidity, wallet activity and dump-warning signals — with on-chain evidence for every claim.">
+<meta name="theme-color" content="#070b12">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="SOLWATCH">
+<link rel="stylesheet" href="styles.css">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ccircle cx='50' cy='50' r='42' fill='none' stroke='%2314f195' stroke-width='8'/%3E%3Ccircle cx='50' cy='50' r='14' fill='%2314f195'/%3E%3C/svg%3E">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <span class="logo" aria-hidden="true"></span>
+    <div>
+      <strong>SOLWATCH</strong>
+      <small>Solana on-chain intelligence · developer &amp; insider early warning</small>
+    </div>
+  </div>
+  <div class="top-meta">
+    <span class="pill live"><span class="dot"></span> Mainnet-beta · public RPC</span>
+    <span class="pill" id="clock" title="Your local time">—</span>
+    <button class="pill install-btn" id="installBtn" hidden>⬇ Install app</button>
+  </div>
+</header>
+
+<div class="app-shell">
+  <nav class="tabbar" aria-label="Primary">
+    <button class="tab-btn active" data-view-link="home" aria-selected="true"><span class="tab-ico" aria-hidden="true">⌂</span><span>Home</span></button>
+    <button class="tab-btn" data-view-link="market" aria-selected="false"><span class="tab-ico" aria-hidden="true">🌍</span><span>Market</span></button>
+    <button class="tab-btn" data-view-link="scan" aria-selected="false"><span class="tab-ico" aria-hidden="true">🔎</span><span>Scan</span></button>
+    <button class="tab-btn" data-view-link="wallet" aria-selected="false"><span class="tab-ico" aria-hidden="true">👁</span><span>Wallet</span></button>
+    <button class="tab-btn" data-view-link="watchlist" aria-selected="false"><span class="tab-ico" aria-hidden="true">📌</span><span>Watchlist</span></button>
+    <button class="tab-btn" data-view-link="alerts" aria-selected="false"><span class="tab-ico" aria-hidden="true">🚨</span><span>Alerts</span><span class="tab-badge" id="alertsBadge" hidden>0</span></button>
+  </nav>
+
+  <div class="content">
+<main>
+  <section class="view" id="view-home" data-view="home">
+    <div class="view-head"><h2>Home</h2><p>Overview, your riskiest positions and the latest warnings.</p></div>
+  <section class="hero">
+    <h1>Know what the wallets behind a token are doing — <em>before</em> the dump is obvious.</h1>
+    <p class="lede">Paste a token mint or a dev wallet. SOLWATCH checks mint/freeze authority, holder concentration,
+    liquidity, recent activity and exit-preparation signals from live on-chain data. Every metric links to its evidence.
+    A transfer is never labelled a sale without swap evidence. No fake data, ever.</p>
+    <div class="hero-stats" id="heroStats">
+      <div class="stat"><span id="statScans">0</span><label>scans this device</label></div>
+      <div class="stat"><span id="statWatch">0</span><label>on watchlist</label></div>
+      <div class="stat"><span id="statAlerts">0</span><label>alerts generated</label></div>
+      <div class="stat"><span id="statMarket">—</span><label>market breadth (30)</label></div>
+    </div>
+    <div class="quick-actions">
+      <button class="btn primary" data-view-link="scan">🔎 Scan a token</button>
+      <button class="btn" data-view-link="wallet">👁 Watch a dev wallet</button>
+      <button class="btn" data-view-link="market">🌍 Market board</button>
+      <button class="btn" data-view-link="watchlist">📌 My watchlist</button>
+    </div>
+  </section>
+
+  <!-- EXPOSURE GUARD -->
+  <section class="panel" id="exposurePanel">
+    <div class="panel-head"><h2>🛡 Exposure guard</h2><span class="tag">v1.5 · roadmap #11</span></div>
+    <p class="hint">Your watchlist tokens ranked by their last SOLWATCH risk score — riskiest position on top.
+    Unscanned tokens are labelled unknown, never assumed safe. Re-scan to refresh a score.</p>
+    <div id="exposureGuard"><div class="empty">Scan a token and it will be ranked here by risk.</div></div>
+  </section>
+
+  <section class="panel" id="homeAlertsPanel">
+    <div class="panel-head"><h2>🚨 Top alerts</h2><span class="tag">latest findings</span></div>
+    <div id="homeAlerts"><div class="empty">No alerts yet — run a scan.</div></div>
+    <button class="btn ghost" data-view-link="alerts">View all alerts &amp; agent memory →</button>
+  </section>
+  </section>
+
+  <section class="view" id="view-market" data-view="market" hidden>
+    <div class="view-head"><h2>Market</h2><p>The 30 tokens that matter — context for every wallet signal.</p></div>
+  <!-- MARKET BOARD -->
+  <section class="panel" id="marketPanel">
+    <div class="panel-head">
+      <h2>🌍 Market board — 30 tokens that matter</h2>
+      <span class="tag" id="marketSource">loading…</span>
+    </div>
+    <p class="hint">Wallet signals mean more against market context. Live prices from CoinGecko's public API;
+    if it rate-limits, the last good board is shown with its age — never silently faked.</p>
+    <div class="market-tools">
+      <input id="marketSearch" type="search" placeholder="Filter e.g. SOL, PEPE, doge…" aria-label="Filter market board">
+      <button class="btn ghost" id="marketRefresh">↻ Refresh</button>
+      <span id="marketBreadth" class="hint"></span>
+    </div>
+    <div id="marketBoard" class="market-grid"><div class="empty">Loading market…</div></div>
+  </section>
+  </section>
+
+  <section class="view" id="view-scan" data-view="scan" hidden>
+    <div class="view-head"><h2>Scan token</h2><p>Investigate any Solana token mint before you ape.</p></div>
+  <!-- TOKEN SCANNER -->
+  <section class="panel" id="scannerPanel">
+    <div class="panel-head">
+      <h2>🔎 Token intelligence scanner</h2>
+      <span class="tag">Module A · G</span>
+    </div>
+    <p class="hint">Enter any Solana token mint address. We read the mint account, supply, largest holders and recent
+    signatures from Solana RPC, plus price/liquidity from DexScreener's public API.</p>
+    <form id="tokenForm" class="scan-form">
+      <label class="sr" for="mintInput">Token mint address</label>
+      <input id="mintInput" type="text" spellcheck="false" autocomplete="off"
+             placeholder="Paste token mint address e.g. DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263">
+      <button type="submit" class="btn primary" id="tokenBtn">Investigate token</button>
+    </form>
+    <div class="samples">
+      <span>Try a real one:</span>
+      <button class="chip" data-mint="DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263">BONK</button>
+      <button class="chip" data-mint="7GCihgDB8fe6KNjn2MYtkzZcRjQy3t9GHdC8uHYmW2hr">POPCAT</button>
+      <button class="chip" data-mint="JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN">JUP</button>
+      <button class="chip" data-mint="EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v">USDC</button>
+    </div>
+    <div id="tokenError" class="error" role="alert" hidden></div>
+    <div id="tokenResult" class="result" aria-live="polite">
+      <div class="empty">No token investigated yet. Results will show authority status, holder concentration,
+      liquidity, an evidence-based risk score and generated alerts.</div>
+    </div>
+  </section>
+  </section>
+
+  <section class="view" id="view-wallet" data-view="wallet" hidden>
+    <div class="view-head"><h2>Wallet watch</h2><p>Monitor a dev or insider wallet — revival, distribution, exit preparation.</p></div>
+  <!-- WALLET WATCH -->
+  <section class="panel" id="walletPanel">
+    <div class="panel-head">
+      <h2>👁 Dev / wallet watch</h2>
+      <span class="tag">Module B · C · D</span>
+    </div>
+    <p class="hint">Paste a dev, insider or whale wallet. We read its SOL balance, token holdings and recent
+    transactions, then classify the latest ones from parsed balance changes: <strong>swap-like</strong> (token out, asset in),
+    <strong>transfer out</strong>, <strong>receive</strong>, or <strong>unknown</strong>. We never call a transfer a sale.
+    Add the same dev's BSC address for cross-chain watch (live BNB balance via public BSC RPC).
+    Each wallet scan also shows a dev-reputation heuristic from observed behaviour — not launch history.</p>
+    <form id="walletForm" class="scan-form">
+      <label class="sr" for="walletInput">Wallet address</label>
+      <input id="walletInput" type="text" spellcheck="false" autocomplete="off"
+             placeholder="Paste wallet address to monitor">
+      <input id="walletLabel" type="text" spellcheck="false" autocomplete="off" class="label-input"
+             placeholder="Label (optional) e.g. Weiner Doge dev">
+      <input id="bscInput" type="text" spellcheck="false" autocomplete="off"
+             placeholder="BSC address (optional, cross-chain watch) 0x…">
+      <button type="submit" class="btn primary" id="walletBtn">Watch wallet</button>
+    </form>
+    <div id="walletError" class="error" role="alert" hidden></div>
+    <div id="walletResult" class="result" aria-live="polite">
+      <div class="empty">No wallet watched yet. A quiet dev who suddenly moves is exactly the revival signal this catches.</div>
+    </div>
+  </section>
+  </section>
+
+  <section class="view" id="view-watchlist" data-view="watchlist" hidden>
+    <div class="view-head"><h2>Watchlist</h2><p>Pinned tokens and wallets, one tap to re-scan.</p></div>
+  <!-- WATCHLIST -->
+  <section class="panel" id="watchPanel">
+    <div class="panel-head"><h2>📌 Watchlist</h2><span class="tag">saved on this device</span></div>
+    <div id="watchlist"><div class="empty">Tokens and wallets you scan are pinned here for one-tap re-scan.</div></div>
+  </section>
+  </section>
+
+  <section class="view" id="view-alerts" data-view="alerts" hidden>
+    <div class="view-head"><h2>Alerts & memory</h2><p>Warnings from real findings, shared-memory agents, and where SOLWATCH is going.</p></div>
+  <section class="panel" id="coordinatedPanel">
+    <div class="panel-head"><h2>🕸 Coordinated activity check</h2><span class="tag">Phase 2</span></div>
+    <p class="hint">Same-hour sell/transfer overlap across watchlist wallets you scanned recently,
+    from shared-memory event timestamps. A cluster is a pattern to investigate — never proof of collusion.</p>
+    <div id="coordinatedActivity"><div class="empty">Scan at least 2 watchlist wallets and this check runs automatically.</div></div>
+  </section>
+  <div class="grid-2">
+    <!-- ALERTS -->
+    <section class="panel" id="alertsPanel">
+      <div class="panel-head"><h2>🚨 Alerts feed</h2><span class="tag">Module H</span></div>
+      <p class="hint">Generated only from real scan findings on this device. Critical = confirmed danger pattern,
+      Warning = exit-preparation or concentration risk, Info = notable change.</p>
+      <div id="alertsFeed"><div class="empty">No alerts yet — run a scan.</div></div>
+      <button class="btn ghost" id="clearAlerts">Clear alerts</button>
+    </section>
+
+    <!-- AGENTS / SHARED MEMORY -->
+    <section class="panel" id="agentsPanel">
+      <div class="panel-head"><h2>🧠 Shared-memory agents</h2><span class="tag">ContextCon</span></div>
+      <p class="hint">Watcher, Risk and Memory agents write notes into one shared store after every scan.
+      Memory recalls the previous scan of the same address and flags what changed.</p>
+      <div id="agentNotes"><div class="empty">Agent notes will appear after your first scan.</div></div>
+      <form id="noteForm" class="note-form">
+        <label class="sr" for="noteInput">Add your own trader note</label>
+        <input id="noteInput" type="text" placeholder="Add your own trader note to shared memory…">
+        <button class="btn" type="submit">Save note</button>
+      </form>
+    </section>
+  </div>
+  <section class="panel" id="roadmapPanel">
+    <div class="panel-head"><h2>🗺 Roadmap — 12 sophisticated modules</h2><span class="tag">honest phases</span></div>
+    <p class="hint">What is live today is labelled. Everything else is planned in dependency order.
+    Nothing below is presented as working until it runs on real data.</p>
+    <p class="hint"><strong>Tap any module</strong> to open its detail screen — status, phase, data source,
+    what is live today, and what unlocks the rest. Planned modules say so plainly.</p>
+    <ol class="roadmap-list" id="roadmapList"></ol>
+    <section class="roadmap-detail" id="roadmapDetail" aria-live="polite" hidden>
+      <div class="roadmap-detail-head">
+        <div>
+          <span class="tag" id="roadmapDetailKicker">Module detail</span>
+          <h3 id="roadmapDetailTitle" tabindex="-1"></h3>
+        </div>
+        <button class="btn ghost" type="button" id="roadmapDetailClose">✕ Close</button>
+      </div>
+      <div class="roadmap-detail-badges" id="roadmapDetailBadges"></div>
+      <div id="roadmapDetailBody"></div>
+      <div class="actions" id="roadmapDetailActions"></div>
+    </section>
+  </section>
+  <section class="panel honesty">
+    <h2>How to read SOLWATCH</h2>
+    <ul>
+      <li><strong>Risk score ≠ rug probability.</strong> 78/100 means strong observed risk factors, not a 78% chance of collapse. Weights are transparent and shown per factor.</li>
+      <li><strong>Transfer ≠ sale.</strong> Only a parsed transaction showing tokens out <em>and</em> another asset in is labelled swap-like, with its signature as evidence.</li>
+      <li><strong>Largest holders are token accounts</strong>, which include liquidity-pool vaults — concentration is an upper bound, labelled as such.</li>
+      <li><strong>Read-only.</strong> SOLWATCH never asks for a seed phrase, private key, or wallet connection.</li>
+    </ul>
+  </section>
+  </section>
+
+</main>
+
+<footer>
+  <p>SOLWATCH v1.7 Phase 3 · Live data: Solana mainnet-beta public RPC · BSC public RPC · DexScreener · CoinGecko.
+  12-module roadmap (dev reputation, bundle detection, cross-chain watch, dump replay…) — see ROADMAP.md.</p>
+</footer>
+  </div>
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,103 @@
+# SOLWATCH — Submission Draft
+
+## Title
+SOLWATCH — Solana Developer & Insider Early-Warning Intelligence
+
+## Tagline
+Don't just learn when a dev sold. See the warning signs before the dump — with on-chain evidence for every alert.
+
+## One-liner
+Paste any Solana token mint or dev wallet: SOLWATCH investigates mint/freeze authority,
+holder concentration, liquidity and wallet behaviour, classifies recent transactions from
+parsed balance evidence (transfer ≠ sale), and scores observed risk transparently —
+while Watcher, Risk and Memory agents share notes across scans.
+
+## Description (paste-ready)
+Most Solana dashboards show price, volume and liquidity. SOLWATCH watches the people and
+wallets behind those numbers.
+
+Memecoin traders lose money to developer exits they only learn about after the fact.
+SOLWATCH is an early-warning intelligence platform built around one discipline: evidence.
+Paste a token mint and it reads the mint account (mint/freeze authority), supply, largest
+holders and concentration, deepest-pool liquidity and 24h buy/sell pressure, then produces
+a transparent 0–100 observed-risk score where every factor shows its evidence and every
+metric links to Solscan. Paste a dev or insider wallet and it tracks balance, holdings and
+activity, flags a dormant wallet waking up after 30+ days of silence, and classifies recent
+transactions from parsed balance changes — swap-like sell evidence only when tokens left
+and another asset arrived in the same transaction. A transfer is never mislabelled a sale.
+
+Three agents — Watcher, Risk and Memory — write into one shared memory after every scan.
+Memory recalls the previous scan of the same address and flags what changed: risk jumps,
+concentration moves, a quiet dev suddenly active. A live 30-token market board (BTC, ETH,
+SOL, DOGE, TRX and the rest) puts every wallet signal in market context, and its breadth
+is written into shared memory too.
+
+SOLWATCH v1 runs entirely on free public data — Solana mainnet-beta RPC, DexScreener and
+CoinGecko — with no fake data: rate-limited sources are labelled unavailable and confidence
+drops instead of numbers being invented. The roadmap adds Helius streaming, insider wallet
+graph discovery, Telegram alerts and historical backtesting.
+
+## What's built (v1, live)
+- Token scanner: authority, supply, decimals, largest holders, concentration % + HHI,
+  liquidity/price/sell pressure, recent mint activity, risk score with factor evidence
+- Wallet watch: balance, holdings (SPL + Token-2022), activity score, revival detection,
+  parsed-transaction classification with evidence
+- Alerts feed from real findings (Critical/Warning/Info), deduplicated, evidence-linked
+- Shared-memory agents (Watcher/Risk/Memory) with cross-scan change detection
+- 30-token live market board with sparklines, breadth, labelled cache fallback
+- Watchlist, investigation JSON export, copyable summaries
+- Premium dark institutional UI, responsive, loading/error/empty states
+
+## v1.5 (23 Dec 2026)
+- Cross-chain dev watch: optional BSC address, live BNB balance + outgoing tx count
+  from public BSC RPC, BscScan evidence (identity link user-asserted, labelled)
+- Holder-churn activity proxy on token scans (mint-signature pace, labelled not holder change)
+- Exposure guard: watchlist tokens ranked by last risk score, unscanned = unknown
+- Dev-reputation heuristic panel (observed behaviour, explicitly not launch history)
+- ROADMAP.md: all 12 approved sophisticated modules phased with data sources/feasibility
+
+## Honest limitations
+- Public RPC rate-limits largest-holder calls from some IPs → labelled unavailability,
+  reduced confidence (Helius in Phase 2 fixes this)
+- Concentration includes pool vaults (upper bound, labelled)
+- Classification is balance-delta evidence, not full DEX instruction decoding yet
+- In-app alerts only in v1; Telegram needs bot + server (Phase 4)
+
+## Demo script (<3 min — primary cut)
+Record on phone, portrait, real live data. Voiceover throughout + music, verify audio before sending.
+1. (0:00–0:15) Hook, Home tab: "Traders don't lose to price. They lose to the dev wallet
+   they weren't watching. This is SOLWATCH."
+2. (0:15–0:55) Scan tab: paste BONK mint live. Authorities revoked, supply, liquidity,
+   risk score — tap a factor, show its evidence and Solscan link. "Every number traceable."
+3. (0:55–1:35) Wallet tab: scan the Weiner Doge dev. Balance, activity, reputation panel,
+   classified transactions — point at a transfer labelled NOT a sale. "We never fake a sell."
+4. (1:35–2:10) Alerts tab: revival/coordinated alerts + Watcher/Risk/Memory agents.
+   Re-scan same wallet; Memory reports what changed since last scan.
+5. (2:10–2:40) Market tab breadth + Watchlist exposure guard, riskiest first.
+6. (2:40–3:00) Close: installable PWA icon on home screen, roadmap (Helius proxy,
+   insider graph, Telegram). "Evidence before exits."
+
+## Demo script (<5 min — extended cut, only if the event allows)
+1. (0:00) Hook: "Traders don't lose to price. They lose to the dev wallet they weren't watching."
+2. (0:20) Scan BONK live: authorities revoked, supply, liquidity, risk factors with evidence.
+3. (1:20) Scan a riskier/newer mint: authority warnings, concentration, alerts firing.
+4. (2:20) Wallet watch: paste a dev wallet, show activity score, revival flag,
+   and a classified transaction — transfer vs swap-like, with Solscan evidence.
+5. (3:20) Shared memory: re-scan the same address; Memory agent reports what changed.
+6. (4:00) Market board breadth + watchlist. Close: roadmap — Helius, insider graph,
+   Telegram, backtesting. "Evidence before exits."
+
+## Submission checklist
+- [ ] Public GitHub repo (README included)
+- [ ] Live demo URL (Cloudflare Pages — see HOSTING.md; repo on GitHub for judges)
+- [ ] Helius proxy deployed (proxy/PROXY.md) or public-RPC fallback labelled in demo
+- [ ] Demo video <3 min (script above), voiceover + music verified
+- [ ] ContextCon: HackerEarth registration + Meko account/datapack, wire MemoryStore to Meko via server proxy
+- [ ] Screenshots: token report, wallet classification, agents panel, market board
+- [ ] Final go-ahead from Divine before submitting anywhere
+
+## Target hackathons (verify live rules/eligibility before each)
+- ContextCon: Remember Everything — shared-memory agents angle (Meko wiring required)
+- Cloud9 x JetBrains — only if a fitting category/tool requirement is met honestly
+- Crypto/Solana bounties on Superteam Earn — wallet-monitoring/signal direction
+- (Add per-event tailoring; never submit the same text blindly.)

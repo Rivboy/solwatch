@@ -1,0 +1,153 @@
+# SOLWATCH Roadmap — 12 sophisticated modules
+
+Approved by Divine, 23 Dec 2026: **add all 12**, phased honestly, quality over speed.
+Rule for every module: real data only, evidence linked, inference labelled as inference.
+A score is never a probability, a transfer is never a sale, and unavailable data is
+shown as unavailable — never filled with invented numbers.
+
+Phases: **v1.5** = shipped in this build on free public data · **Phase 2** = Helius
+proxy + indexed history · **Phase 3** = detection engine / protocol decoders ·
+**Phase 4** = live streaming + notifications · **Phase 5** = reports, backtesting, public track record.
+
+---
+
+## 1. Dev Reputation Score
+- **Idea:** A dev wallet's track record across launches — past tokens, how many collapsed,
+  how fast the dev sold, holder outcomes — so a new coin from a serial rugger is flagged at paste-time.
+- **Data source:** Helius indexed history (creation transactions, deployer linkage, swap
+  classification) + DexScreener price/liquidity history per past launch.
+- **Feasibility:** Hard part is attribution: proving the same operator controls launch wallets
+  (funding graph, shared funders) without false accusations. Needs indexed history + confidence labels.
+- **Phase:** **v1.5 heuristic panel shipped** (behaviour in the latest classified transactions:
+  swap-like sells, distributions, revival after silence, dormancy — explicitly *not* launch history).
+  Full launch-history reputation: Phase 2–3 (creator candidates now feed it).
+
+## 2. Bundle & sniper detection
+- **Idea:** Wallets that bought in the launch block / first seconds, funded from one source —
+  the hidden insider supply, exposed with its % of supply.
+- **Data source:** Helius parsed transactions around pool creation (slot-level), funding-source
+  tracing, holder balances.
+- **Feasibility:** Feasible with indexed history; public RPC signature paging is too slow/rate-limited
+  for launch-block reconstruction on busy tokens. Bundle ≠ proof of insider — label as pattern + evidence.
+- **Phase:** **Phase 3 heuristic shipped (partial)** — launch-burst analysis over the
+  earliest reachable mint signatures when the window covers launch (same-slot /
+  5-slot / 10s / 60s bursts, failed share), labelled heuristic only, no bundler
+  named, no bundle share claimed. Full same-funder bundle reconstruction: after
+  Helius proxy + launch-tx decoding.
+
+## 3. Fresh-wallet cluster alarm
+- **Idea:** Many brand-new wallets suddenly holding a large combined % of supply =
+  coordinated setup, flagged before they sell.
+- **Data source:** Largest holders (owner-resolved) + first-activity lookup per owner wallet
+  (Helius), wallet-age distribution vs supply share.
+- **Feasibility:** Moderate. Owner resolution and wallet-age checks for top 50–100 holders need
+  Helius; public RPC largest-accounts alone gives token accounts, not owners or ages.
+- **Phase:** **Phase 3 sample check shipped (partial)** — top-6 largest accounts
+  owner-resolved via public RPC, bounded earliest-signature paging per owner,
+  fresh = ≤14d (lower-bound ages never counted fresh), alarm ≥3 fresh & ≥10% or
+  ≥2 fresh & ≥20%, sample-limited and labelled. Full top-50–100 ages: Helius.
+
+## 4. Smart-money overlap
+- **Idea:** When wallets with proven win records buy a coin while its dev distributes,
+  that signal clash is itself an alert.
+- **Data source:** Curated/derived smart-wallet set (historical PnL from Helius swap history),
+  live overlap check against scanned token's recent buyers.
+- **Feasibility:** PnL derivation is the hard, error-prone part (multi-hop swaps, partial exits).
+  Start with a transparent, user-editable watchlist of trader wallets; derive win records later.
+- **Phase:** Phase 3–4. Interim: manual smart-wallet watchlist is just the existing wallet watch.
+
+## 5. Liquidity lock countdown
+- **Idea:** When LP unlocks — date, amount, % of liquidity — with alerts 7d / 24h / 1h before.
+  Unlock day is dump day.
+- **Data source:** LP token holder/lock-program accounts per pool (Raydium/PumpSwap/Orca),
+  lock contract state via RPC/Helius; protocol-specific decoders.
+- **Feasibility:** Protocol-by-protocol work; some locks are just LP tokens in a wallet (no unlock
+  date exists — must say so). Never invent an unlock date.
+- **Phase:** **Phase 3 liquidity panel shipped (partial)** — deepest/total liquidity,
+  liquidity/market-cap ratio, pool age, buys/sells imbalance, turnover, top pairs
+  (DexScreener); LP lock status honestly **UNKNOWN**, no unlock date claimed.
+  Countdown: protocol lock decoders, alerts Phase 4.
+
+## 6. Holder churn velocity
+- **Idea:** Not just who holds, but how fast holders rotate. Fast churn + dev selling = exit in progress.
+- **Data source:** True churn needs holder snapshots over time (Helius + stored snapshots, Phase 2/5).
+  Proxy available today: mint-account signature activity rate + DexScreener 24h buys/sells.
+- **Feasibility:** **v1.5 proxy shipped** — recent mint signature rate/span/failure share, labelled
+  an *activity-churn proxy, not a holder-count change*. True holder churn: Phase 2 snapshots.
+- **Phase:** v1.5 proxy → Phase 2 real snapshots.
+
+## 7. Cross-chain dev watch (Solana + BSC)
+- **Idea:** The same dev on Solana and BNB Smart Chain in one profile (e.g. Weiner Doge exists
+  on both). He moves on either chain, you know.
+- **Data source:** Public BSC RPC (`eth_getBalance`, `eth_getTransactionCount`) today;
+  BscScan links for evidence. Token holdings/transfers on BSC need an indexer (BscScan API key
+  or similar) — later.
+- **Feasibility:** **v1.5 shipped**: optional BSC address on wallet watch, live BNB balance +
+  outgoing tx count (nonce) from public BSC RPC, BscScan evidence link, saved with the watchlist entry.
+  Identity link between the two addresses is user-asserted, labelled as such — chains don't prove it.
+- **Phase:** v1.5 basic → Phase 3 BSC token/transfer decoding.
+
+## 8. Launchpad graduation watch
+- **Idea:** Pump.fun-style coins near bonding-curve completion, dev behaviour scored before migration.
+- **Data source:** Launchpad program accounts / public APIs (bonding curve reserves, progress %),
+  dev wallet watch, post-migration pool data (DexScreener).
+- **Feasibility:** Feasible per-launchpad; each pad has its own account layout/API stability.
+  Start with the largest pad only, labelled coverage.
+- **Phase:** Phase 3.
+
+## 9. Dump replay
+- **Idea:** Pick a past rug; watch the warning signs fire minute-by-minute in the order
+  SOLWATCH would have seen them — proof, not promises.
+- **Data source:** Helius historical transactions with point-in-time reconstruction
+  (no look-ahead bias), stored alert rules replayed over the timeline.
+- **Feasibility:** Needs indexed history + the detection engine first; replaying with
+  today's knowledge would be dishonest, so evaluation must use only data available at each timestamp.
+- **Phase:** Phase 5 (with backtesting).
+
+## 10. AI Analyst with receipts
+- **Idea:** Ask "why is this coin risky?" — answer only from SOLWATCH's verified evidence,
+  every claim linked to a transaction signature.
+- **Data source:** SOLWATCH's own scan/alert/memory store + an LLM constrained to cite
+  evidence IDs; no free-form blockchain "facts".
+- **Feasibility:** Feasible once evidence is stored server-side (Phase 2 proxy/store).
+  Guardrail: if evidence is missing, the analyst says so instead of guessing.
+- **Phase:** Phase 5 (after server store), prototype possible on-device from scan JSON.
+
+## 11. Exposure guard
+- **Idea:** Rank the coins you hold/watch by current danger, so the riskiest position is always on top.
+- **Data source:** Watchlist tokens + their last SOLWATCH risk scores (on-device today);
+  later, live re-scans + optional position sizes entered by the user (never wallet connection).
+- **Feasibility:** **v1.5 shipped**: watchlist tokens ranked by last scanned risk score,
+  unscanned tokens labelled "not scanned — unknown", one-tap re-scan. No position sizing yet.
+- **Phase:** v1.5 ranking → Phase 4 live re-scan/alerts on rank changes.
+
+## 12. Alert lead-time scoreboard
+- **Idea:** Public track record: how early warnings fired vs the actual dump, including misses
+  and false alarms. No cherry-picking.
+- **Data source:** Stored alerts with timestamps + outcome labelling (price/liquidity collapse
+  from DexScreener/Helius history), precision/recall/lead-time computation.
+- **Feasibility:** Needs persistent server-side alert storage + an outcome definition fixed
+  in advance. Publishing only wins would break the honesty rules — misses stay on the board.
+- **Phase:** Phase 5.
+
+---
+
+## Build order (dependency-honest)
+
+1. **v1.5 (this build):** #7 cross-chain basic, #6 churn proxy, #11 exposure ranking,
+   #1 reputation heuristic panel — all real public data, labelled.
+2. **Phase 2 (in progress 23 Dec):** creator/dev discovery attempt shipped (authority +
+   earliest-signature candidates, confidence-labelled, never proven identity);
+   instruction-aware classification (swap sell/buy, burn, liquidity-ish) and
+   coordinated-activity check across scanned watchlist wallets shipped.
+   Remaining: Helius server proxy, owner-resolved holders, holder snapshots
+   → unlocks #3, true #6, #1 history.
+3. **Phase 3 (in progress 23 Dec):** fresh-wallet cluster sample check (#3 partial),
+   bundle/sniper launch-burst heuristic (#2 partial) and deepened liquidity panel
+   with lock status UNKNOWN (#5 partial) shipped on public data. Remaining:
+   protocol decoders, confirmed-sell %, full bundle/funding tracing, liquidity
+   lock countdown, launchpad watch (#8), BSC decoding (#7 full).
+4. **Phase 4:** Streaming/webhooks, Telegram alerts, smart-money overlap (#4),
+   live exposure re-ranking (#11 full).
+5. **Phase 5:** Dump replay (#9), AI Analyst (#10), lead-time scoreboard (#12),
+   shareable reports + backtesting.

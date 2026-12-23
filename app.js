@@ -1,0 +1,1985 @@
+'use strict';
+/* SOLWATCH v1.7 (Phase 3) — Solana developer & insider early-warning intelligence.
+   Live data only: Solana mainnet-beta public RPC, BSC public RPC,
+   DexScreener, CoinGecko. Phase 2 adds: creator/dev discovery attempt
+   (candidate evidence, never proven identity), instruction-aware tx
+   classification (swap sell/buy, transfer, burn, liquidity-ish), and a
+   coordinated-activity check across recently scanned watchlist wallets.
+   Phase 3 adds: fresh-wallet cluster check (bounded top-holder sample),
+   bundle/sniper launch-burst heuristic (labelled heuristic, not proof),
+   and a deeper DexScreener liquidity panel (lock status UNKNOWN).
+   See ROADMAP.md for all 12 approved modules and their phases.
+   Core honesty rules:
+   - A transfer is NEVER labelled a sale. Only parsed balance evidence
+     (token out + another asset in, same tx) earns "swap-like".
+   - Risk score is observed-risk, not a rug probability.
+   - Fallback/demo data is always labelled as such. */
+
+/* ============================== utilities ============================== */
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) =>
+  ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const short = (a) => (a && a.length > 14 ? a.slice(0, 6) + '…' + a.slice(-6) : a || '—');
+const solscanAccount = (a) => 'https://solscan.io/account/' + encodeURIComponent(a);
+const solscanTx = (s) => 'https://solscan.io/tx/' + encodeURIComponent(s);
+const solscanToken = (a) => 'https://solscan.io/token/' + encodeURIComponent(a);
+const bscscanAccount = (a) => 'https://bscscan.com/address/' + encodeURIComponent(a);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function fmtNum(n, digits = 2) {
+  if (n === null || n === undefined || !isFinite(n)) return '—';
+  if (Math.abs(n) >= 1e12) return (n / 1e12).toFixed(digits) + 'T';
+  if (Math.abs(n) >= 1e9) return (n / 1e9).toFixed(digits) + 'B';
+  if (Math.abs(n) >= 1e6) return (n / 1e6).toFixed(digits) + 'M';
+  if (Math.abs(n) >= 1e3) return (n / 1e3).toFixed(digits) + 'K';
+  if (Math.abs(n) >= 1) return n.toLocaleString('en-US', { maximumFractionDigits: digits });
+  if (n === 0) return '0';
+  return n.toPrecision(3);
+}
+function fmtUsd(n) {
+  if (n === null || n === undefined || !isFinite(n)) return '—';
+  if (Math.abs(n) < 0.01 && n !== 0) return '$' + n.toPrecision(3);
+  return '$' + fmtNum(n, 2);
+}
+function fmtPct(n, digits = 2) {
+  if (n === null || n === undefined || !isFinite(n)) return '—';
+  return (n > 0 ? '+' : '') + n.toFixed(digits) + '%';
+}
+function timeAgo(unixSec) {
+  if (!unixSec) return 'time unknown';
+  const s = Math.max(0, Math.floor(Date.now() / 1000) - unixSec);
+  if (s < 60) return s + 's ago';
+  if (s < 3600) return Math.floor(s / 60) + 'm ago';
+  if (s < 86400) return Math.floor(s / 3600) + 'h ago';
+  if (s < 86400 * 30) return Math.floor(s / 86400) + 'd ago';
+  if (s < 86400 * 365) return Math.floor(s / (86400 * 30)) + 'mo ago';
+  return (s / (86400 * 365)).toFixed(1) + 'y ago';
+}
+function fmtDate(unixSec) {
+  if (!unixSec) return '—';
+  return new Date(unixSec * 1000).toLocaleString('en-GB',
+    { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+}
+
+/* Base58 validation: must decode to exactly 32 bytes (a Solana public key). */
+const B58 = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+function isValidSolanaAddress(addr) {
+  if (typeof addr !== 'string') return false;
+  const a = addr.trim();
+  if (a.length < 32 || a.length > 44) return false;
+  let bytes = [0];
+  for (const ch of a) {
+    const v = B58.indexOf(ch);
+    if (v === -1) return false;
+    let carry = v;
+    for (let i = 0; i < bytes.length; i++) {
+      carry += bytes[i] * 58;
+      bytes[i] = carry & 0xff;
+      carry >>= 8;
+    }
+    while (carry > 0) { bytes.push(carry & 0xff); carry >>= 8; }
+  }
+  let leadingZeros = 0;
+  while (leadingZeros < a.length && a[leadingZeros] === '1') leadingZeros++;
+  // bytes[] is little-endian magnitude; a lone [0] means the value is zero
+  // (e.g. System Program 111...1), whose length is exactly the leading 1s.
+  const magnitude = (bytes.length === 1 && bytes[0] === 0) ? 0 : bytes.length;
+  return leadingZeros + magnitude === 32;
+}
+
+/* ===================== v1.5 pure helpers (unit-tested) ===================== */
+/* BSC address: 0x + 40 hex chars. Checksum case is accepted as-is; the link
+   between a Solana wallet and a BSC address is user-asserted, never proven. */
+function isValidBscAddress(addr) {
+  return typeof addr === 'string' && /^0x[0-9a-fA-F]{40}$/.test(addr.trim());
+}
+/* Wei (hex string from eth_getBalance) -> BNB number via BigInt, exact to
+   6 decimal places without float overflow on large balances. */
+function weiHexToBnb(hex) {
+  if (typeof hex !== 'string' || !/^0x[0-9a-fA-F]+$/.test(hex)) return null;
+  const wei = BigInt(hex);
+  const whole = wei / 1000000000000000000n;
+  const frac = (wei % 1000000000000000000n) / 1000000000000n; // 6 dp
+  return Number(whole) + Number(frac) / 1e6;
+}
+/* Holder-churn ACTIVITY PROXY from recent mint signatures. This measures how
+   fast transactions touching the mint arrive — it is NOT a holder-count
+   change (that needs holder snapshots, Phase 2). Labelled as a proxy in UI. */
+function churnProxy(sigs, nowSec) {
+  const now = nowSec || Date.now() / 1000;
+  const times = (sigs || []).filter((s) => s.blockTime).map((s) => s.blockTime)
+    .sort((a, b) => b - a);
+  if (times.length < 2) {
+    return { available: false, txCount: times.length,
+      verdict: 'Not enough recent mint activity to estimate churn pace.' };
+  }
+  const spanHours = Math.max((times[0] - times[times.length - 1]) / 3600, 1 / 60);
+  const ratePerHour = times.length / spanHours;
+  const failed = (sigs || []).filter((s) => s.err).length;
+  const failedShare = sigs.length ? failed / sigs.length : 0;
+  const lastAgeHours = Math.max(0, (now - times[0]) / 3600);
+  const verdict = lastAgeHours > 72 ? 'Quiet — no mint activity for days; churn pace stale.'
+    : ratePerHour >= 20 ? 'Frenetic activity pace — fast rotation, check who is exiting.'
+    : ratePerHour >= 4 ? 'Busy activity pace.'
+    : ratePerHour >= 0.5 ? 'Steady activity pace.'
+    : 'Slow activity pace.';
+  return { available: true, txCount: times.length, spanHours,
+    ratePerHour, failedShare, lastAgeHours, verdict };
+}
+/* Dev-reputation HEURISTIC from one wallet scan's observed behaviour.
+   Explicitly NOT launch history (that needs indexed deployer linkage,
+   Phase 2-3). Caution score 0-100 with every factor's evidence shown. */
+function devReputation({ activity, classified, holdingsCount, sol }) {
+  const cls = classified || [];
+  const swaps = cls.filter((c) => c.cls && c.cls.kind === 'swap' && c.cls.subtype !== 'buy').length;
+  const transfers = cls.filter((c) => c.cls && c.cls.kind === 'transfer').length;
+  const receives = cls.filter((c) => c.cls && c.cls.kind === 'receive').length;
+  const factors = [];
+  let score = 0;
+  const swapPts = Math.min(36, swaps * 12);
+  score += swapPts;
+  factors.push({ name: 'Swap-like sell evidence', points: swapPts,
+    evidence: `${swaps} of last ${cls.length} classified txs show tokens out + asset in (sell-shaped; buys excluded).` });
+  const distPts = Math.min(24, transfers * 8);
+  score += distPts;
+  factors.push({ name: 'Distributions out', points: distPts,
+    evidence: `${transfers} transfer(s) out with nothing back — distribution, not confirmed sales.` });
+  let revivalPts = 0;
+  if (activity && activity.revivalGapDays) revivalPts = 20;
+  else if (activity && activity.last && Date.now() / 1000 - activity.last > 30 * 86400) revivalPts = 8;
+  score += revivalPts;
+  factors.push({ name: 'Dormancy / revival pattern', points: revivalPts,
+    evidence: activity && activity.revivalGapDays
+      ? `Woke after ~${activity.revivalGapDays} days silent — revival can precede relaunch or exit.`
+      : revivalPts ? 'Dormant 30+ days — first move will be the signal.'
+      : 'No long silence or sudden revival in the observed window.' });
+  const burstPts = activity && activity.in24h >= 5 ? 10 : activity && activity.in24h >= 2 ? 5 : 0;
+  score += burstPts;
+  factors.push({ name: 'Activity burst (24h)', points: burstPts,
+    evidence: `${activity ? activity.in24h : 0} tx(s) in 24h, activity score ${activity ? activity.score : '—'}/100.` });
+  const thinPts = (sol !== undefined && sol < 0.05 && holdingsCount === 0) ? 10 : 0;
+  score += thinPts;
+  factors.push({ name: 'Wallet emptied out', points: thinPts,
+    evidence: thinPts ? 'Near-zero SOL and no token holdings — wallet looks abandoned/emptied.'
+      : `Holds ${fmtNum(sol, 4)} SOL and ${holdingsCount} token position(s).` });
+  score = Math.min(100, score);
+  const grade = score >= 60 ? 'High caution' : score >= 35 ? 'Elevated caution'
+    : score >= 15 ? 'Some caution' : 'No strong caution signals observed';
+  return { score, grade, factors, swaps, transfers, receives,
+    disclaimer: 'Heuristic from this scan only — not launch history, not proof of intent.' };
+}
+/* Exposure guard: rank watchlist tokens by last risk score, riskiest first.
+   Unscanned tokens sort last and stay labelled unknown. Pure + tested. */
+function rankExposure(watchItems, scans) {
+  return (watchItems || []).filter((x) => x.kind === 'token').map((x) => {
+    const s = (scans || {})[x.address];
+    return { address: x.address, label: x.label || '',
+      risk: s && s.risk !== undefined ? s.risk : null,
+      symbol: s && s.symbol ? s.symbol : null,
+      scannedAt: s && s.at ? s.at : null };
+  }).sort((a, b) => {
+    if (a.risk === null && b.risk === null) return 0;
+    if (a.risk === null) return 1;
+    if (b.risk === null) return -1;
+    return b.risk - a.risk;
+  });
+}
+
+
+/* ================= Phase 2 pure helpers (unit-tested) =================== */
+/* Known Solana DEX / launchpad programs. Presence in a tx is evidence a
+   swap/liquidity route was used — combined with balance deltas, never alone. */
+const DEX_PROGRAMS = {
+  '675kPX9MHTjS2zt1qfr1NYHuzeLXfQM9H24wFSUt1Mp8': 'Raydium AMM v4',
+  'CAMMCzo5YL8w4VFF8KVHrK22GGUsp5VTaW7grrKgrWqK': 'Raydium CLMM',
+  'CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C': 'Raydium CPMM',
+  '6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P': 'Pump.fun',
+  'pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA': 'PumpSwap',
+  'JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4': 'Jupiter v6',
+  'whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc': 'Orca Whirlpool',
+  'LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo': 'Meteora DLMM',
+  'Eo7WjKq67rjJQSZxS6z3YkapzY3eMj6Xy8X5EQVn5UaB': 'Meteora Pools',
+  'PSwapMdSai8tjrEXcxFeQth87xC4rRsa4VA5mhGhXkP': 'Phoenix',
+};
+/* Flatten top-level + inner parsed instructions from a jsonParsed tx. */
+function parsedInstructions(tx) {
+  const out = [];
+  const top = (tx && tx.transaction && tx.transaction.message &&
+    tx.transaction.message.instructions) || [];
+  top.forEach((ix) => out.push(ix));
+  ((tx && tx.meta && tx.meta.innerInstructions) || []).forEach((g) =>
+    (g.instructions || []).forEach((ix) => out.push(ix)));
+  return out;
+}
+function instructionEvidence(tx) {
+  const ixs = parsedInstructions(tx);
+  const programs = new Set(), types = new Set(), dexNames = new Set();
+  let burn = false, liquidity = false, mintInit = false, mintTo = false;
+  for (const ix of ixs) {
+    const pid = ix.programId || '';
+    if (pid) programs.add(pid);
+    if (DEX_PROGRAMS[pid]) dexNames.add(DEX_PROGRAMS[pid]);
+    const type = ix.parsed && ix.parsed.type;
+    if (type) {
+      types.add(type);
+      const t = String(type).toLowerCase();
+      if (t === 'burn' || t === 'burnchecked') burn = true;
+      if (/liquid|deposit|withdraw|addliquidity|removeliquidity|increase_liquidity|decrease_liquidity/.test(t)) liquidity = true;
+      if (/initializemint/.test(t)) mintInit = true;
+      if (t === 'mintto' || t === 'minttochecked') mintTo = true;
+    }
+    // Unparsed DEX instructions still count as route evidence via program id.
+    if (/liquid/i.test(String(ix.program || ''))) liquidity = true;
+  }
+  return { programs: [...programs], types: [...types], dexNames: [...dexNames],
+    burn, liquidity, mintInit, mintTo };
+}
+/* Actors in a parsed tx: fee payer, signers, and instruction authorities
+   touching a given mint. Used for creator-discovery candidates. */
+function extractTxActors(tx, mint) {
+  const keys = ((tx && tx.transaction && tx.transaction.message &&
+    tx.transaction.message.accountKeys) || [])
+    .map((k) => (typeof k === 'string' ? { pubkey: k } : k));
+  const signers = keys.filter((k) => k.signer).map((k) => k.pubkey);
+  const feePayer = keys.length ? keys[0].pubkey : null;
+  const authorities = new Set();
+  for (const ix of parsedInstructions(tx)) {
+    const info = ix.parsed && ix.parsed.info;
+    if (!info) continue;
+    const touchesMint = !mint || info.mint === mint || info.mintAccount === mint;
+    if (!touchesMint) continue;
+    for (const field of ['authority', 'mintAuthority', 'freezeAuthority', 'owner', 'source']) {
+      if (typeof info[field] === 'string' && info[field].length >= 32) authorities.add(info[field]);
+    }
+  }
+  return { feePayer, signers, authorities: [...authorities] };
+}
+/* Creator/dev discovery ATTEMPT. Surfaces candidates with confidence labels
+   from: live mint/freeze authorities, DexScreener pool facts, and the
+   earliest signature we could reach + its parsed actors. This NEVER proves
+   identity: authorities can be multisigs/programs, fee payers can be
+   launchpad/bundler wallets, and paging may not reach true creation. */
+function creatorCandidates({ mintInfo, dex, earliestSig, earliestTx, sigWindow, mint }) {
+  const byAddr = new Map();
+  const add = (address, role, confidence, evidence) => {
+    if (!address || typeof address !== 'string') return;
+    const prev = byAddr.get(address);
+    const rank = { High: 3, Medium: 2, Low: 1 };
+    if (prev) {
+      prev.roles.push(role);
+      prev.evidence.push(evidence);
+      if (rank[confidence] > rank[prev.confidence]) prev.confidence = confidence;
+    } else {
+      byAddr.set(address, { address, roles: [role], confidence, evidence: [evidence] });
+    }
+  };
+  const notes = [];
+  if (mintInfo && mintInfo.mintAuthority) {
+    add(mintInfo.mintAuthority, 'Mint authority (still active)', 'Medium',
+      'Controls minting today. Often the dev or a program/multisig — not proven to be the human creator.');
+  }
+  if (mintInfo && mintInfo.freezeAuthority) {
+    add(mintInfo.freezeAuthority, 'Freeze authority (still active)', 'Low',
+      'Can freeze holder accounts today. Related to control, weaker creator evidence than mint authority.');
+  }
+  if (mintInfo && !mintInfo.mintAuthority && !mintInfo.freezeAuthority) {
+    notes.push('Mint and freeze authorities are both revoked, so no live authority candidate exists — creator must come from history.');
+  }
+  const pairCreated = dex && dex.deepest && dex.deepest.pairCreatedAt
+    ? dex.deepest.pairCreatedAt / 1000 : null;
+  if (dex && dex.deepest) {
+    notes.push(`Deepest pool on ${dex.deepest.dexId} created ${pairCreated ? fmtDate(pairCreated) : 'at unknown time'} ` +
+      `(pair ${short(dex.deepest.pairAddress)}). Pool address is a market account, not a person — not listed as a creator candidate.`);
+  }
+  if (earliestSig) {
+    const nearPool = pairCreated && earliestSig.blockTime &&
+      Math.abs(earliestSig.blockTime - pairCreated) < 7 * 86400;
+    notes.push(`Earliest signature reached in this scan: ${fmtDate(earliestSig.blockTime)} ` +
+      `(${sigWindow || 'window unknown'}). ` +
+      (nearPool ? 'It sits near pool creation, so its actors are worth investigating.'
+        : 'It is far from pool creation / window is limited, so it may NOT be the creation transaction.'));
+    if (earliestTx) {
+      const actors = extractTxActors(earliestTx, mint);
+      const ixEv = instructionEvidence(earliestTx);
+      const creationLike = ixEv.mintInit || ixEv.mintTo;
+      const conf = creationLike ? 'High' : nearPool ? 'Medium' : 'Low';
+      if (actors.feePayer) add(actors.feePayer, 'Fee payer of earliest reached tx', conf,
+        creationLike
+          ? 'Paid for a tx containing mint-initialise/mint-to instructions for this mint — strong deployer evidence, still not proven human identity.'
+          : 'Paid for the earliest tx we could reach. Could be creator, launchpad, bundler or an early trader.');
+      actors.authorities.forEach((a) => {
+        if (a !== actors.feePayer) add(a, 'Instruction authority in earliest reached tx', creationLike ? 'Medium' : 'Low',
+          'Named as an authority/owner in instructions touching this mint in that transaction.');
+      });
+      if (creationLike) notes.push('Earliest reached tx contains mint-initialise/mint-to instructions — creation-like evidence.');
+    }
+  } else {
+    notes.push('No mint signatures could be fetched, so no historical creator candidate could be attempted.');
+  }
+  const candidates = [...byAddr.values()].sort((a, b) =>
+    ({ High: 3, Medium: 2, Low: 1 }[b.confidence] - { High: 3, Medium: 2, Low: 1 }[a.confidence]));
+  return { candidates, notes,
+    disclaimer: 'Candidate evidence only — SOLWATCH does not claim any address is the proven human creator. Investigate before accusing or trusting.' };
+}
+/* Coordinated-activity check across watchlist wallets scanned recently.
+   Uses shared-memory scan summaries: each wallet scan stores classified
+   event timestamps. A cluster = >=2 distinct wallets with sell/transfer
+   events inside a sliding 60-minute window. Pattern, not proof of collusion:
+   market-wide moves make unrelated wallets act together too. */
+function coordinatedActivity(scans, watchItems, nowMs, windowMs) {
+  const now = nowMs || Date.now();
+  const win = windowMs || 60 * 60 * 1000;
+  const wallets = (watchItems || []).filter((x) => x.kind === 'wallet');
+  const events = [];
+  let scannedWallets = 0;
+  for (const w of wallets) {
+    const s = (scans || {})[w.address];
+    if (!s || !Array.isArray(s.recentEvents)) continue;
+    if (now - (s.at || 0) > 7 * 86400 * 1000) continue; // stale scan
+    scannedWallets++;
+    for (const e of s.recentEvents) {
+      if (!e || !e.at) continue;
+      const kind = e.kind === 'swap' && e.subtype !== 'buy' ? 'sell'
+        : e.kind === 'transfer' ? 'transfer' : null;
+      if (!kind) continue;
+      events.push({ wallet: w.address, label: w.label || s.label || short(w.address),
+        kind, at: e.at * 1000, signature: e.signature || null });
+    }
+  }
+  events.sort((a, b) => a.at - b.at);
+  const clusters = [];
+  for (let i = 0; i < events.length; i++) {
+    const group = events.filter((e) => e.at >= events[i].at && e.at - events[i].at <= win);
+    const distinct = [...new Set(group.map((e) => e.wallet))];
+    if (distinct.length >= 2) {
+      const key = distinct.sort().join('|') + '|' + Math.floor(events[i].at / win);
+      if (!clusters.some((c) => c.key === key)) {
+        clusters.push({ key, wallets: distinct,
+          labels: [...new Set(group.map((e) => e.label))],
+          kinds: [...new Set(group.map((e) => e.kind))],
+          eventCount: group.length,
+          start: group[0].at, end: group[group.length - 1].at,
+          signatures: group.map((e) => e.signature).filter(Boolean).slice(0, 4) });
+      }
+    }
+  }
+  // Keep the strongest few, newest first
+  clusters.sort((a, b) => b.eventCount - a.eventCount || b.start - a.start);
+  const top = clusters.slice(0, 3);
+  return { available: scannedWallets >= 2, scannedWallets, eventCount: events.length,
+    clusters: top,
+    verdict: scannedWallets < 2
+      ? 'Scan at least 2 watchlist wallets to check for coordinated activity.'
+      : top.length
+        ? `${top.length} cluster(s): multiple watched wallets sold/transferred within the same hour. Pattern only — market-wide moves can look coordinated.`
+        : 'No same-hour sell/transfer overlap across recently scanned watchlist wallets.' };
+}
+
+
+/* ================= Phase 3 pure helpers (unit-tested) =================== */
+/* Fresh-wallet cluster check (roadmap #3, Phase 3 partial). Input entries
+   are a BOUNDED sample of the largest token accounts, owner-resolved where
+   possible, each with the owner wallet's earliest reachable signature.
+   ageIsLowerBound=true means signature paging did not reach the wallet's
+   first tx, so true age is OLDER than shown — such wallets are never
+   counted as fresh. A cluster is a pattern to investigate, not proof of
+   coordination: pool vaults and program accounts can appear in the sample. */
+const FRESH_WALLET_DAYS = 14;
+function freshWalletCluster(entries, supplyUi, nowSec) {
+  const now = nowSec || Date.now() / 1000;
+  const rows = (entries || []).map((e) => {
+    const pct = supplyUi > 0 && e.uiAmount != null ? (e.uiAmount / supplyUi) * 100 : null;
+    const ageDays = e.earliestBlockTime ? Math.max(0, (now - e.earliestBlockTime) / 86400) : null;
+    const fresh = ageDays !== null && !e.ageIsLowerBound && ageDays <= FRESH_WALLET_DAYS;
+    return { ...e, pct, ageDays, fresh,
+      ageLabel: ageDays === null ? 'unknown'
+        : (e.ageIsLowerBound ? '≥' : '') + (ageDays < 1 ? Math.round(ageDays * 24) + 'h' : ageDays.toFixed(1) + 'd') };
+  });
+  const sampled = rows.filter((r) => r.owner);
+  const freshRows = rows.filter((r) => r.fresh);
+  const sumPct = (list) => list.reduce((a, r) => a + (r.pct || 0), 0);
+  const sampledPct = sumPct(rows);
+  const freshPct = sumPct(freshRows);
+  const unknownAge = rows.filter((r) => r.owner && r.ageDays === null).length;
+  const lowerBound = rows.filter((r) => r.ageIsLowerBound).length;
+  const flagged = (freshRows.length >= 3 && freshPct >= 10) ||
+    (freshRows.length >= 2 && freshPct >= 20);
+  const available = rows.length > 0 && sampled.length > 0;
+  return { available, rows, sampleSize: rows.length, ownerResolved: sampled.length,
+    sampledPct, freshCount: freshRows.length, freshPct, unknownAge, lowerBound,
+    freshThresholdDays: FRESH_WALLET_DAYS, flagged,
+    severity: flagged ? (freshPct >= 25 ? 'critical' : 'warning') : null,
+    verdict: !available
+      ? 'Fresh-wallet check unavailable — largest-holder data or owner resolution failed. Not estimated.'
+      : flagged
+        ? `${freshRows.length} fresh wallet(s) (≤${FRESH_WALLET_DAYS}d old) in the top-${rows.length} sample hold ${freshPct.toFixed(2)}% of supply combined — possible coordinated setup. Sample-limited pattern, not proof: pool vaults/program accounts can appear here.`
+        : freshRows.length
+          ? `${freshRows.length} fresh wallet(s) (≤${FRESH_WALLET_DAYS}d) in the sample hold ${freshPct.toFixed(2)}% combined — below the cluster alarm threshold. Sample-limited.`
+          : `No fresh wallets (≤${FRESH_WALLET_DAYS}d) among the ${sampled.length} owner-resolved top holder(s) sampled. Sample-limited — holders outside the sample were not checked.` };
+}
+
+/* Bundle/sniper HEURISTIC (roadmap #2, Phase 3 partial). Analyses the
+   earliest reachable mint signatures ONLY when they plausibly cover the
+   launch window (paging reached the first tx, or the window sits near pool
+   creation). Same-slot / near-slot bursts are consistent with bundled or
+   sniped launches — and also with a popular fair launch. Signatures alone
+   do not identify wallets or funding sources, so this never names a
+   bundler and never claims a bundle share of supply. */
+function bundleHeuristic({ sigs, pairCreatedAt, reachedStart } = {}) {
+  const rows = (sigs || []).filter((x) => x && x.slot != null)
+    .slice().sort((a, b) => a.slot - b.slot || (a.blockTime || 0) - (b.blockTime || 0));
+  const first = rows[0] || null;
+  // Window counts as launch-covering only if it starts at/before pool
+  // creation (+1h grace). A window starting later is mid-life activity.
+  const nearPool = !!(pairCreatedAt && first && first.blockTime &&
+    first.blockTime <= pairCreatedAt + 3600);
+  const launchWindow = !!(reachedStart || nearPool);
+  if (!rows.length || !launchWindow) {
+    return { available: false, launchWindow, sampleSize: rows.length,
+      verdict: rows.length
+        ? 'Launch window not reached — earliest signatures we can page to are far from pool creation, so no bundle/sniper heuristic is run. Indexed history (Helius) is needed for busy/old tokens.'
+        : 'No earliest signatures available — bundle/sniper heuristic not run.' };
+  }
+  const firstSlot = first.slot;
+  const firstTime = first.blockTime || null;
+  const inSlots = (n) => rows.filter((r) => r.slot - firstSlot <= n).length;
+  const inSecs = (n) => firstTime
+    ? rows.filter((r) => r.blockTime && r.blockTime - firstTime <= n).length : null;
+  const slotCounts = new Map();
+  rows.forEach((r) => slotCounts.set(r.slot, (slotCounts.get(r.slot) || 0) + 1));
+  const maxSameSlot = Math.max(...slotCounts.values());
+  const failed = rows.filter((r) => r.err).length;
+  const within5Slots = inSlots(5), within10s = inSecs(10), within60s = inSecs(60);
+  const strong = maxSameSlot >= 5 || within5Slots >= 10 ||
+    (within10s !== null && within10s >= 10);
+  const notable = !strong && (maxSameSlot >= 3 || within5Slots >= 5 ||
+    (within60s !== null && within60s >= 10));
+  return { available: true, launchWindow, reachedStart: !!reachedStart, nearPool,
+    sampleSize: rows.length, firstSlot, firstBlockTime: firstTime,
+    firstSignature: first.signature || null,
+    maxSameSlot, within5Slots, within10s, within60s,
+    failedShare: rows.length ? failed / rows.length : 0,
+    level: strong ? 'strong burst' : notable ? 'notable burst' : 'no strong burst',
+    flagged: strong,
+    verdict: (strong
+      ? `Strong launch burst: ${maxSameSlot} tx in one slot, ${within5Slots} within 5 slots of the first reached tx. Consistent with bundled/sniped buying — also possible in a hot fair launch. Heuristic only: wallets and funding sources are not identified here.`
+      : notable
+        ? `Notable launch activity: ${maxSameSlot} tx in the busiest slot, ${within5Slots} within 5 slots. Worth a look, not a bundle claim. Heuristic only.`
+        : `No strong same-slot burst in the earliest ${rows.length} signature(s) reached (${maxSameSlot} max in one slot). That does not rule out bundles spread over more slots. Heuristic only.`) };
+}
+
+/* Liquidity panel deepening (roadmap #5, Phase 3 partial) from DexScreener
+   pairs. Lock status is honestly UNKNOWN: DexScreener does not prove LP
+   locks, and no unlock date is ever invented here. */
+function liquidityAnalysis(dex, nowSec) {
+  const now = nowSec || Date.now() / 1000;
+  if (!dex || !dex.deepest) {
+    return { available: false, lockStatus: 'UNKNOWN',
+      verdict: 'No DexScreener pool found — liquidity, lock status and unlock date are all unknown. Not estimated.' };
+  }
+  const pairs = (dex.pairs && dex.pairs.length ? dex.pairs : [dex.deepest]).slice()
+    .sort((a, b) => ((b.liquidity && b.liquidity.usd) || 0) - ((a.liquidity && a.liquidity.usd) || 0));
+  const d = pairs[0];
+  const liq = d.liquidity && d.liquidity.usd != null ? d.liquidity.usd : null;
+  const totalLiquidity = pairs.reduce((a, p) =>
+    a + ((p.liquidity && p.liquidity.usd) || 0), 0) || null;
+  const mcap = d.marketCap != null ? d.marketCap : (d.fdv != null ? d.fdv : null);
+  const liqMcapRatio = liq !== null && mcap > 0 ? liq / mcap : null;
+  const pairAgeDays = d.pairCreatedAt
+    ? Math.max(0, (now - d.pairCreatedAt / 1000) / 86400) : null;
+  const tx = d.txns && d.txns.h24 ? d.txns.h24 : null;
+  const buys = tx ? tx.buys : null, sells = tx ? tx.sells : null;
+  const imbalance = buys !== null && sells !== null && (buys + sells) > 0
+    ? (buys - sells) / (buys + sells) : null;
+  const volume24h = d.volume && d.volume.h24 != null ? d.volume.h24 : null;
+  const turnover = volume24h !== null && liq > 0 ? volume24h / liq : null;
+  const flags = [];
+  if (liq !== null && liq < 10000) flags.push('thin absolute liquidity');
+  if (liqMcapRatio !== null && liqMcapRatio < 0.02) flags.push('liquidity under 2% of market cap — exits will move price hard');
+  if (imbalance !== null && imbalance <= -0.3) flags.push('24h sells heavily outweigh buys');
+  if (pairAgeDays !== null && pairAgeDays < 1) flags.push('pool under a day old');
+  return { available: true, pairs, pairCount: dex.pairCount || pairs.length,
+    deepest: d, liquidityUsd: liq, totalLiquidityUsd: totalLiquidity,
+    marketCapUsd: mcap, liqMcapRatio, pairAgeDays, buys24h: buys, sells24h: sells,
+    imbalance, volume24hUsd: volume24h, turnover,
+    lockStatus: 'UNKNOWN', unlockDate: null, flags,
+    verdict: `Deepest pool ${d.dexId} holds ${liq !== null ? fmtUsd(liq) : 'unknown liquidity'}` +
+      (liqMcapRatio !== null ? ` (${(liqMcapRatio * 100).toFixed(2)}% of market cap)` : '') +
+      `. LP lock status UNKNOWN — DexScreener does not prove locks and no unlock date is claimed.` +
+      (flags.length ? ' Flags: ' + flags.join('; ') + '.' : '') };
+}
+
+/* ============================== RPC client ==============================
+   Official public endpoint only (no keys). Requests are queued sequentially
+   with backoff on 429/5xx because the public RPC rate-limits heavy calls
+   such as getTokenLargestAccounts. Results cached 60s in memory. */
+const RPC_URL = 'https://api.mainnet-beta.solana.com';
+const rpcCache = new Map();
+let rpcQueue = Promise.resolve();
+
+function rpc(method, params, { cacheMs = 60000 } = {}) {
+  const key = method + JSON.stringify(params);
+  const hit = rpcCache.get(key);
+  if (hit && Date.now() - hit.at < cacheMs) return Promise.resolve(hit.value);
+  const run = async () => {
+    let lastErr;
+    for (let attempt = 0; attempt < 4; attempt++) {
+      try {
+        const res = await fetch(RPC_URL, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+        });
+        if (res.status === 429 || res.status >= 500) {
+          lastErr = new Error('RPC rate-limited (HTTP ' + res.status + ')');
+          await sleep(900 * Math.pow(2, attempt));
+          continue;
+        }
+        const json = await res.json();
+        if (json.error) throw new Error('RPC ' + method + ': ' + (json.error.message || 'error'));
+        rpcCache.set(key, { at: Date.now(), value: json.result });
+        return json.result;
+      } catch (e) {
+        lastErr = e;
+        if (attempt < 3) await sleep(700 * Math.pow(2, attempt));
+      }
+    }
+    throw lastErr || new Error('RPC request failed: ' + method);
+  };
+  rpcQueue = rpcQueue.then(run, run);
+  return rpcQueue;
+}
+
+/* Cross-chain watch (roadmap #7, v1.5): BNB balance + outgoing tx count
+   (nonce) from public BSC RPC. No key. Failure returns a labelled error,
+   never a fabricated balance. */
+const BSC_RPC_URLS = ['https://bsc-dataseed.binance.org/', 'https://bsc-dataseed1.defibit.io/'];
+async function bscRpc(method, params) {
+  let lastErr;
+  for (const url of BSC_RPC_URLS) {
+    try {
+      const res = await fetch(url, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+      });
+      if (!res.ok) { lastErr = new Error('BSC RPC HTTP ' + res.status); continue; }
+      const json = await res.json();
+      if (json.error) { lastErr = new Error('BSC RPC: ' + (json.error.message || 'error')); continue; }
+      return { result: json.result, source: new URL(url).hostname };
+    } catch (e) { lastErr = e; }
+  }
+  throw lastErr || new Error('BSC RPC unreachable');
+}
+async function fetchBscWatch(address) {
+  const bal = await bscRpc('eth_getBalance', [address, 'latest']);
+  let txCount = null;
+  try {
+    const nonce = await bscRpc('eth_getTransactionCount', [address, 'latest']);
+    txCount = parseInt(nonce.result, 16);
+    if (!isFinite(txCount)) txCount = null;
+  } catch { txCount = null; }
+  return { address, balanceBnb: weiHexToBnb(bal.result), txCount, source: bal.source };
+}
+
+/* ========================= shared memory (agents) =========================
+   MemoryStore is the Meko swap point for ContextCon: today it persists to
+   localStorage; wiring Meko means replacing read/write with memory_add /
+   memory_search calls through a server proxy (API key never in browser). */
+const MemoryStore = {
+  KEY: 'solwatch.memory.v1',
+  read() {
+    try { return JSON.parse(localStorage.getItem(this.KEY)) || { notes: [], scans: {} }; }
+    catch { return { notes: [], scans: {} }; }
+  },
+  write(data) { try { localStorage.setItem(this.KEY, JSON.stringify(data)); } catch { /* full/blocked */ } },
+  addNote(agent, text, subject) {
+    const d = this.read();
+    d.notes.unshift({ agent, text, subject: subject || null, at: Date.now() });
+    d.notes = d.notes.slice(0, 80);
+    this.write(d);
+    renderNotes();
+  },
+  previousScan(address) { return this.read().scans[address] || null; },
+  saveScan(address, summary) {
+    const d = this.read();
+    d.scans[address] = { ...summary, at: Date.now() };
+    this.write(d);
+  },
+  scanCount() { return Object.keys(this.read().scans).length; },
+};
+
+/* ================================ alerts ================================ */
+const Alerts = {
+  KEY: 'solwatch.alerts.v1',
+  read() { try { return JSON.parse(localStorage.getItem(this.KEY)) || []; } catch { return []; } },
+  write(a) { try { localStorage.setItem(this.KEY, JSON.stringify(a.slice(0, 60))); } catch { /* ignore */ } },
+  push(severity, title, detail, evidenceUrl) {
+    const alerts = this.read();
+    const dedupeKey = severity + '|' + title;
+    if (alerts.some((a) => a.key === dedupeKey && Date.now() - a.at < 6 * 3600 * 1000)) return;
+    alerts.unshift({ key: dedupeKey, severity, title, detail, evidenceUrl: evidenceUrl || null, at: Date.now() });
+    this.write(alerts);
+    renderAlerts();
+  },
+};
+function alertHtml(a) {
+  return `<div class="alert ${esc(a.severity)}">
+        <span class="badge ${esc(a.severity)}">${esc(a.severity.toUpperCase())}</span>
+        <strong>${esc(a.title)}</strong>
+        <span>${esc(a.detail)}</span><br>
+        <small>${new Date(a.at).toLocaleString('en-GB')}${a.evidenceUrl ?
+          ` · <a href="${esc(a.evidenceUrl)}" target="_blank" rel="noopener">evidence ↗</a>` : ''}</small>
+      </div>`;
+}
+function renderAlerts() {
+  const alerts = Alerts.read();
+  $('#statAlerts').textContent = alerts.length;
+  const badge = document.querySelector('#alertsBadge');
+  if (badge) { badge.textContent = alerts.length; badge.hidden = alerts.length === 0; }
+  const home = document.querySelector('#homeAlerts');
+  if (home) home.innerHTML = alerts.length
+    ? alerts.slice(0, 3).map(alertHtml).join('')
+    : '<div class="empty">No alerts yet — run a scan.</div>';
+  $('#alertsFeed').innerHTML = alerts.length
+    ? alerts.map(alertHtml).join('')
+    : '<div class="empty">No alerts yet — run a scan.</div>';
+}
+function renderNotes() {
+  const { notes } = MemoryStore.read();
+  $('#agentNotes').innerHTML = notes.length
+    ? notes.slice(0, 14).map((n) => `<div class="note">
+        <strong>${esc(n.agent)} agent</strong>
+        <span>${esc(n.text)}</span><br>
+        <small>${new Date(n.at).toLocaleString('en-GB')}${n.subject ? ' · ' + esc(short(n.subject)) : ''}</small>
+      </div>`).join('')
+    : '<div class="empty">Agent notes will appear after your first scan.</div>';
+}
+
+/* =============================== watchlist ============================== */
+/* Seeded default: Divine's tracked dev. Shown on load for one-tap scan —
+   never auto-fetched. Removing it sticks (dismissal is remembered). */
+const DEFAULT_WATCHLIST = [
+  { kind: 'wallet', address: '2VFTHUvxpyBy1kbrygMresuqgTDV6LMX9Q9cYXqD7kCF', label: 'Weiner Doge dev', seeded: true },
+];
+const Watchlist = {
+  KEY: 'solwatch.watchlist.v1',
+  DISMISSED_KEY: 'solwatch.watchlist.dismissed.v1',
+  stored() { try { return JSON.parse(localStorage.getItem(this.KEY)) || []; } catch { return []; } },
+  dismissed() { try { return JSON.parse(localStorage.getItem(this.DISMISSED_KEY)) || []; } catch { return []; } },
+  read() {
+    const w = this.stored();
+    const gone = new Set(this.dismissed());
+    const seeds = DEFAULT_WATCHLIST.filter(
+      (d) => !gone.has(d.address) && !w.some((x) => x.address === d.address));
+    return [...seeds, ...w];
+  },
+  write(w) { try { localStorage.setItem(this.KEY, JSON.stringify(w)); } catch { /* ignore */ } },
+  add(kind, address, label, bscAddress) {
+    try {
+      localStorage.setItem(this.DISMISSED_KEY,
+        JSON.stringify(this.dismissed().filter((a) => a !== address)));
+    } catch { /* ignore */ }
+    const prev = this.stored().find((x) => x.address === address);
+    const w = this.stored().filter((x) => x.address !== address);
+    w.unshift({ kind, address, label: label || '',
+      bscAddress: bscAddress || (prev && prev.bscAddress) || '', at: Date.now() });
+    this.write(w.slice(0, 30));
+    renderWatchlist();
+  },
+  remove(address) {
+    if (DEFAULT_WATCHLIST.some((d) => d.address === address)) {
+      try {
+        localStorage.setItem(this.DISMISSED_KEY,
+          JSON.stringify([...new Set([...this.dismissed(), address])]));
+      } catch { /* ignore */ }
+    }
+    this.write(this.stored().filter((x) => x.address !== address));
+    renderWatchlist();
+  },
+};
+function renderWatchlist() {
+  const w = Watchlist.read();
+  $('#statWatch').textContent = w.length;
+  $('#watchlist').innerHTML = w.length
+    ? w.map((x) => `<div class="watch-item">
+        <div><span class="badge ${x.kind === 'token' ? 'info' : 'ok'}">${esc(x.kind.toUpperCase())}</span>
+        <strong>${esc(x.label || short(x.address))}</strong><br>
+        <span class="addr">${esc(x.address)}</span>
+        ${x.bscAddress ? `<br><span class="addr">BSC: ${esc(x.bscAddress)}</span>` : ''}</div>
+        <div class="actions" style="margin:0">
+          <button class="btn ghost" data-rescan="${esc(x.kind)}" data-addr="${esc(x.address)}" data-label="${esc(x.label)}" data-bsc="${esc(x.bscAddress || '')}">${x.seeded ? '◎ Scan' : '↻ Re-scan'}</button>
+          <a class="btn ghost" href="${esc(solscanAccount(x.address))}" target="_blank" rel="noopener">Solscan ↗</a>
+          <button class="btn ghost" data-unwatch="${esc(x.address)}">Remove</button>
+        </div></div>`).join('')
+    : '<div class="empty">Tokens and wallets you scan are pinned here for one-tap re-scan.</div>';
+  document.querySelectorAll('[data-unwatch]').forEach((b) =>
+    b.addEventListener('click', () => Watchlist.remove(b.dataset.unwatch)));
+  document.querySelectorAll('[data-rescan]').forEach((b) =>
+    b.addEventListener('click', () => {
+      if (b.dataset.rescan === 'token') { $('#mintInput').value = b.dataset.addr; showView('scan'); scanToken(b.dataset.addr); }
+      else { $('#walletInput').value = b.dataset.addr; $('#walletLabel').value = b.dataset.label || '';
+        $('#bscInput').value = b.dataset.bsc || ''; showView('wallet'); scanWallet(b.dataset.addr, b.dataset.label, b.dataset.bsc); }
+    }));
+  renderExposure();
+}
+/* Exposure guard (roadmap #11, v1.5): watchlist tokens by last risk score. */
+function renderExposure() {
+  const box = document.querySelector('#exposureGuard');
+  if (!box) return;
+  const ranked = rankExposure(Watchlist.read(), MemoryStore.read().scans);
+  box.innerHTML = ranked.length ? ranked.map((r, i) => `<div class="watch-item">
+      <div><strong>#${i + 1} ${esc(r.symbol || r.label || short(r.address))}</strong><br>
+      <span class="addr">${esc(r.address)}</span><br>
+      <small>${r.risk === null ? 'Not scanned yet — risk unknown, not assumed safe.'
+        : 'Last scanned ' + esc(timeAgo(r.scannedAt / 1000)) + ' · re-scan for a fresh score.'}</small></div>
+      <div class="actions" style="margin:0">
+        <span class="badge ${r.risk === null ? 'unknown' : r.risk >= 60 ? 'critical' : r.risk >= 40 ? 'warning' : 'ok'}">${r.risk === null ? 'UNKNOWN' : 'RISK ' + r.risk + '/100'}</span>
+        <button class="btn ghost" data-exposure-scan="${esc(r.address)}">↻ Scan</button>
+      </div></div>`).join('')
+    : '<div class="empty">Scan a token and it will be ranked here by risk.</div>';
+  box.querySelectorAll('[data-exposure-scan]').forEach((b) =>
+    b.addEventListener('click', () => {
+      $('#mintInput').value = b.dataset.exposureScan;
+      showView('scan');
+      scanToken(b.dataset.exposureScan);
+    }));
+}
+
+
+/* Coordinated activity (Phase 2): same-hour sell/transfer overlap across
+   recently scanned watchlist wallets, from shared-memory event timestamps. */
+function renderCoordinated() {
+  const box = document.querySelector('#coordinatedActivity');
+  if (!box) return null;
+  const result = coordinatedActivity(MemoryStore.read().scans, Watchlist.read());
+  box.innerHTML = `<p class="hint">${esc(result.verdict)}</p>` +
+    (result.clusters.length ? result.clusters.map((c) => `<div class="alert warning">
+      <span class="badge warning">CLUSTER</span>
+      <strong>${c.labels.map(esc).join(' + ')}</strong>
+      <span>${c.eventCount} ${c.kinds.map(esc).join('/')} event(s) within one hour,
+      ${esc(fmtDate(c.start / 1000))} – ${esc(fmtDate(c.end / 1000))}.</span><br>
+      <small>Pattern, not proof of collusion — market-wide moves can synchronise unrelated wallets.
+      ${c.signatures.length ? c.signatures.map((sig) =>
+        `<a href="${esc(solscanTx(sig))}" target="_blank" rel="noopener">tx ↗</a>`).join(' · ') : ''}</small>
+    </div>`).join('')
+    : `<div class="empty">${result.available
+        ? 'No coordinated cluster in the stored event windows.'
+        : 'Scan at least 2 watchlist wallets (e.g. Weiner Doge dev + a creator candidate) and this check runs automatically.'}</div>`);
+  return result;
+}
+
+/* ============================ token scanner ============================= */
+async function fetchDexScreener(mint) {
+  try {
+    const res = await fetch('https://api.dexscreener.com/latest/dex/tokens/' + encodeURIComponent(mint));
+    if (!res.ok) return null;
+    const json = await res.json();
+    const pairs = (json.pairs || []).filter((p) =>
+      p.chainId === 'solana' && p.baseToken && p.baseToken.address === mint);
+    if (!pairs.length) return null;
+    pairs.sort((a, b) => ((b.liquidity && b.liquidity.usd) || 0) - ((a.liquidity && a.liquidity.usd) || 0));
+    return { deepest: pairs[0], pairCount: pairs.length, pairs };
+  } catch { return null; }
+}
+
+/* Transparent 0-100 observed-risk score. Every factor shows its evidence.
+   Weights: authority 25, concentration 30, liquidity 20, sell pressure 15,
+   token age 10. Unknown data scores neutral-mid and lowers confidence —
+   it never silently scores zero risk. */
+function computeTokenRisk({ mintInfo, holders, supplyUi, dex }) {
+  const factors = [];
+  let dataPoints = 0, possible = 0;
+
+  // Authority (25)
+  possible += 25;
+  if (mintInfo) {
+    dataPoints += 25;
+    let score = 0; const ev = [];
+    if (mintInfo.mintAuthority) { score += 15; ev.push('mint authority NOT revoked (' + short(mintInfo.mintAuthority) + ') — new supply can be minted'); }
+    else ev.push('mint authority revoked — supply cannot be inflated');
+    if (mintInfo.freezeAuthority) { score += 10; ev.push('freeze authority present (' + short(mintInfo.freezeAuthority) + ') — holder accounts can be frozen'); }
+    else ev.push('freeze authority revoked');
+    factors.push({ name: 'Authority risk', score, max: 25, evidence: ev.join('; ') + '.' });
+  } else {
+    factors.push({ name: 'Authority risk', score: 12, max: 25, evidence: 'Mint account could not be parsed — authority status unknown, scored neutral.' });
+  }
+
+  // Holder concentration (30) — largest token accounts, includes pool vaults
+  possible += 30;
+  if (holders && holders.length && supplyUi > 0) {
+    dataPoints += 30;
+    const pcts = holders.map((h) => (h.uiAmount / supplyUi) * 100);
+    const top1 = pcts[0] || 0;
+    const top10 = pcts.slice(0, 10).reduce((a, b) => a + b, 0);
+    const hhi = pcts.reduce((a, p) => a + Math.pow(p / 100, 2), 0);
+    let score;
+    if (top10 >= 80) score = 30; else if (top10 >= 60) score = 24;
+    else if (top10 >= 40) score = 17; else if (top10 >= 25) score = 11;
+    else if (top10 >= 12) score = 6; else score = 3;
+    factors.push({
+      name: 'Holder concentration', score, max: 30,
+      evidence: `Top account holds ${top1.toFixed(2)}% of supply; top 10 accounts hold ${top10.toFixed(2)}% ` +
+        `(HHI lower bound ${hhi.toFixed(4)} from top ${holders.length}). Largest accounts include DEX pool vaults, so this is an upper bound.`,
+      top1, top10, hhi,
+    });
+  } else {
+    factors.push({ name: 'Holder concentration', score: 15, max: 30, evidence: 'Largest-holder data unavailable (RPC limit) — scored neutral, confidence reduced.' });
+  }
+
+  // Liquidity (20) via DexScreener deepest pair
+  possible += 20;
+  const liq = dex && dex.deepest.liquidity ? dex.deepest.liquidity.usd : null;
+  if (liq !== null && liq !== undefined) {
+    dataPoints += 20;
+    let score;
+    if (liq >= 1000000) score = 2; else if (liq >= 250000) score = 5;
+    else if (liq >= 50000) score = 10; else if (liq >= 10000) score = 15;
+    else if (liq >= 1000) score = 18; else score = 20;
+    factors.push({ name: 'Liquidity depth', score, max: 20,
+      evidence: `Deepest pool (${dex.deepest.dexId}) holds ${fmtUsd(liq)} across ${dex.pairCount} Solana pair(s) (DexScreener)` +
+        (() => { const la = liquidityAnalysis(dex);
+          return la.liqMcapRatio !== null
+            ? `, ${(la.liqMcapRatio * 100).toFixed(2)}% of market cap. LP lock status UNKNOWN.`
+            : '. LP lock status UNKNOWN.'; })() +
+        ' Thin liquidity means exits move price hard.' });
+  } else {
+    factors.push({ name: 'Liquidity depth', score: 10, max: 20, evidence: 'No DexScreener pool found — liquidity unknown (may be unlisted or brand new), scored neutral.' });
+  }
+
+  // Sell pressure (15) from 24h DEX buys/sells
+  possible += 15;
+  const tx = dex && dex.deepest.txns ? dex.deepest.txns.h24 : null;
+  if (tx && (tx.buys + tx.sells) > 0) {
+    dataPoints += 15;
+    const sellShare = tx.sells / (tx.buys + tx.sells);
+    const score = Math.round(Math.max(0, Math.min(15, (sellShare - 0.35) * 30)));
+    factors.push({ name: 'Sell pressure (24h)', score, max: 15,
+      evidence: `${tx.sells.toLocaleString()} sells vs ${tx.buys.toLocaleString()} buys in 24h on deepest pool (${(sellShare * 100).toFixed(1)}% sells).` });
+  } else {
+    factors.push({ name: 'Sell pressure (24h)', score: 7, max: 15, evidence: 'No 24h trade data — scored neutral.' });
+  }
+
+  // Age (10)
+  possible += 10;
+  const created = dex && dex.deepest.pairCreatedAt ? dex.deepest.pairCreatedAt / 1000 : null;
+  if (created) {
+    dataPoints += 10;
+    const days = (Date.now() / 1000 - created) / 86400;
+    const score = days < 1 ? 10 : days < 7 ? 8 : days < 30 ? 5 : days < 180 ? 3 : 1;
+    factors.push({ name: 'Token age', score, max: 10,
+      evidence: `Deepest pool created ${fmtDate(created)} (${timeAgo(created)}). Newer tokens carry more unknowns.` });
+  } else {
+    factors.push({ name: 'Token age', score: 5, max: 10, evidence: 'Pool creation time unknown — scored neutral.' });
+  }
+
+  const total = factors.reduce((a, f) => a + f.score, 0);
+  const category = total >= 80 ? 'Critical' : total >= 60 ? 'High' : total >= 40 ? 'Elevated'
+    : total >= 20 ? 'Moderate' : 'Low observed';
+  const confidence = dataPoints / possible >= 0.9 ? 'High' : dataPoints / possible >= 0.6 ? 'Medium' : 'Low';
+  return { total, category, confidence, factors };
+}
+
+function riskHtml(risk) {
+  const color = risk.total >= 60 ? 'var(--red)' : risk.total >= 40 ? 'var(--amber)' : 'var(--green)';
+  return `<div class="risk-wrap">
+    <div class="risk-score">
+      <div class="num" style="color:${color}">${risk.total}<span style="font-size:20px;color:var(--faint)">/100</span></div>
+      <div class="cat" style="color:${color}">${esc(risk.category)} risk</div>
+      <small>Confidence: ${esc(risk.confidence)} · updated ${new Date().toLocaleTimeString('en-GB')}</small>
+      <small>Observed-risk score — not a rug probability.</small>
+    </div>
+    <div>${risk.factors.map((f) => `
+      <div class="factor">
+        <div class="row"><strong>${esc(f.name)}</strong><span>${f.score}/${f.max}</span></div>
+        <div class="bar"><div class="fill ${f.score / f.max < 0.35 ? 'low' : ''}" style="width:${(f.score / f.max) * 100}%"></div></div>
+        <p>${esc(f.evidence)}</p>
+      </div>`).join('')}
+    </div></div>`;
+}
+
+
+/* Earliest-signature attempt for creator discovery: page backwards through
+   mint signatures (bounded — public RPC is rate-limited) and fetch the
+   oldest reached tx parsed. Honest about the window: busy tokens will not
+   reach true creation this way; Helius indexed history is the full route. */
+async function fetchEarliestMintEvidence(mint, dex) {
+  const pairCreated = dex && dex.deepest && dex.deepest.pairCreatedAt
+    ? dex.deepest.pairCreatedAt / 1000 : null;
+  let before = null, oldest = null, fetched = 0, pages = 0;
+  let lastPage = [], reachedStartExact = false;
+  try {
+    while (pages < 3) {
+      const params = { limit: 1000 };
+      if (before) params.before = before;
+      const page = await rpc('getSignaturesForAddress', [mint, params],
+        { cacheMs: 3600000 });
+      pages++;
+      if (!page || !page.length) break;
+      fetched += page.length;
+      lastPage = page;
+      oldest = page[page.length - 1];
+      if (page.length < 1000) { reachedStartExact = true; break; } // reached the beginning
+      if (pairCreated && oldest.blockTime && oldest.blockTime <= pairCreated + 86400) break;
+      before = oldest.signature;
+    }
+  } catch { /* keep whatever we reached */ }
+  if (!oldest) return { earliestSig: null, earliestTx: null, earliestWindow: [],
+    reachedStart: false, sigWindow: 'no signatures fetched' };
+  let earliestTx = null;
+  try {
+    earliestTx = await rpc('getTransaction', [oldest.signature,
+      { encoding: 'jsonParsed', maxSupportedTransactionVersion: 0 }], { cacheMs: 3600000 });
+  } catch { earliestTx = null; }
+  const reachedStart = fetched > 0 && pages >= 1 && oldest &&
+    (!pairCreated || (oldest.blockTime && oldest.blockTime <= pairCreated + 7 * 86400));
+  const earliestWindow = lastPage.slice()
+    .sort((a, b) => (a.slot || 0) - (b.slot || 0)).slice(0, 100);
+  return { earliestSig: oldest, earliestTx, earliestWindow,
+    reachedStart: reachedStartExact,
+    sigWindow: `${fetched.toLocaleString()} signature(s) paged over ${pages} page(s)` +
+      (reachedStart ? ', reaching near pool creation' : ', window-limited — true creation may be older') };
+}
+function creatorHtml(creator) {
+  if (!creator) return '';
+  return `<h3>Creator / dev discovery attempt <span class="muted">(Phase 2 — candidates, not proof)</span></h3>
+  ${creator.candidates.length ? `<table><thead><tr><th>Candidate</th><th>Role</th><th>Confidence</th><th>Evidence</th><th></th></tr></thead>
+    <tbody>${creator.candidates.map((c) => `<tr>
+      <td class="mono"><a href="${esc(solscanAccount(c.address))}" target="_blank" rel="noopener">${esc(short(c.address))} ↗</a></td>
+      <td>${c.roles.map(esc).join('<br>')}</td>
+      <td><span class="badge ${c.confidence === 'High' ? 'warning' : c.confidence === 'Medium' ? 'info' : 'unknown'}">${esc(c.confidence)}</span></td>
+      <td>${c.evidence.map(esc).join('<br>')}</td>
+      <td><button class="btn ghost" data-creator-watch="${esc(c.address)}">👁 Watch</button></td></tr>`).join('')}</tbody></table>`
+    : '<div class="empty">No creator candidate could be surfaced from authorities or reachable history.</div>'}
+  ${creator.notes.map((n) => `<p class="hint">${esc(n)}</p>`).join('')}
+  <p class="hint"><strong>${esc(creator.disclaimer)}</strong></p>`;
+}
+
+
+/* Fresh-wallet cluster fetch (Phase 3): bounded sample of the largest
+   token accounts (top 6), owner-resolved via getMultipleAccounts, then
+   each distinct owner's earliest reachable signature (bounded paging,
+   max 2x1000). Sequential public RPC — cached 1h. Any failure leaves that
+   row unknown, never estimated. */
+async function fetchFreshWalletCluster(holders, supplyUi) {
+  const sample = (holders || []).slice(0, 6);
+  if (!sample.length) return freshWalletCluster([], supplyUi);
+  let owners = sample.map(() => null);
+  try {
+    const res = await rpc('getMultipleAccounts',
+      [sample.map((h) => h.address), { encoding: 'jsonParsed' }], { cacheMs: 3600000 });
+    owners = sample.map((h, i) => {
+      const v = res && res.value && res.value[i];
+      const info = v && v.data && v.data.parsed && v.data.parsed.info;
+      return info && info.owner ? info.owner : null;
+    });
+  } catch { owners = sample.map(() => null); }
+  const ageByOwner = new Map();
+  for (const owner of [...new Set(owners.filter(Boolean))]) {
+    let earliest = null, reached = false, before = null;
+    try {
+      for (let page = 0; page < 2; page++) {
+        const params = { limit: 1000 };
+        if (before) params.before = before;
+        const sigs = await rpc('getSignaturesForAddress', [owner, params],
+          { cacheMs: 3600000 });
+        if (!sigs || !sigs.length) { reached = page === 0 ? false : reached; break; }
+        earliest = sigs[sigs.length - 1];
+        if (sigs.length < 1000) { reached = true; break; }
+        before = earliest.signature;
+      }
+    } catch { earliest = null; }
+    ageByOwner.set(owner, { earliestBlockTime: earliest ? earliest.blockTime : null,
+      ageIsLowerBound: !!(earliest && !reached) });
+  }
+  const entries = sample.map((h, i) => ({ tokenAccount: h.address,
+    uiAmount: h.uiAmount, owner: owners[i],
+    ...(owners[i] ? ageByOwner.get(owners[i]) : { earliestBlockTime: null, ageIsLowerBound: false }) }));
+  return freshWalletCluster(entries, supplyUi);
+}
+function freshClusterHtml(fresh) {
+  if (!fresh) return '';
+  return `<h3>Fresh-wallet cluster check <span class="muted">(roadmap #3, Phase 3 partial — sample-limited)</span></h3>
+  ${fresh.available ? `<div class="cards">
+      <div class="card"><label>Sample</label><div class="big">top ${fresh.sampleSize}</div>
+        <small>${fresh.ownerResolved} owner-resolved · ${fresh.sampledPct.toFixed(2)}% of supply sampled</small></div>
+      <div class="card"><label>Fresh wallets (≤${fresh.freshThresholdDays}d)</label><div class="big ${fresh.flagged ? 'bad' : ''}">${fresh.freshCount}</div>
+        <small>holding ${fresh.freshPct.toFixed(2)}% combined</small></div>
+      <div class="card"><label>Cluster alarm</label><div class="big ${fresh.flagged ? 'bad' : 'good'}">${fresh.flagged ? 'FLAGGED' : 'Not flagged'}</div>
+        <small>≥3 fresh &amp; ≥10%, or ≥2 fresh &amp; ≥20%</small></div>
+    </div>
+    <table><thead><tr><th>Token account</th><th>Owner wallet</th><th>% supply</th><th>Wallet age*</th><th></th></tr></thead>
+    <tbody>${fresh.rows.map((r) => `<tr>
+      <td class="mono"><a href="${esc(solscanAccount(r.tokenAccount))}" target="_blank" rel="noopener">${esc(short(r.tokenAccount))} ↗</a></td>
+      <td class="mono">${r.owner ? `<a href="${esc(solscanAccount(r.owner))}" target="_blank" rel="noopener">${esc(short(r.owner))} ↗</a>` : 'unresolved'}</td>
+      <td>${r.pct !== null ? r.pct.toFixed(3) + '%' : '—'}</td>
+      <td>${esc(r.ageLabel)}${r.fresh ? ' <span class="badge warning">FRESH</span>' : ''}</td>
+      <td>${r.owner ? `<button class="btn ghost" data-watch-wallet="${esc(r.owner)}" data-watch-label="Top holder">👁 Watch</button>` : ''}</td></tr>`).join('')}</tbody></table>
+    <p class="hint">*Age = time since the owner wallet's earliest reachable signature.
+    “≥” means paging did not reach its first transaction, so it is older than shown and never counted fresh.
+    ${fresh.unknownAge ? fresh.unknownAge + ' owner age(s) unknown. ' : ''}Sample-limited to the top ${fresh.sampleSize}
+    token accounts — pool vaults/program accounts can appear; a cluster is a pattern, not proof of coordination.</p>`
+    : `<div class="empty">${esc(fresh.verdict)}</div>`}
+  <p class="hint">${esc(fresh.verdict)}</p>`;
+}
+function bundleHtml(bundle) {
+  if (!bundle) return '';
+  return `<h3>Bundle / sniper heuristic <span class="muted">(roadmap #2, Phase 3 partial — heuristic only)</span></h3>
+  ${bundle.available ? `<div class="cards">
+      <div class="card"><label>Launch burst</label><div class="big ${bundle.flagged ? 'bad' : ''}">${esc(bundle.level)}</div>
+        <small>earliest ${bundle.sampleSize} signature(s) reached${bundle.reachedStart ? ' · first tx reached' : ' · window covers pool creation'}</small></div>
+      <div class="card"><label>Max tx in one slot</label><div class="big">${bundle.maxSameSlot}</div>
+        <small>same-slot activity burst</small></div>
+      <div class="card"><label>Within 5 slots</label><div class="big">${bundle.within5Slots} tx</div>
+        <small>${bundle.within10s !== null ? bundle.within10s + ' within 10s · ' : ''}${bundle.within60s !== null ? bundle.within60s + ' within 60s' : ''}</small></div>
+      <div class="card"><label>Failed share</label><div class="big">${Math.round(bundle.failedShare * 100)}%</div>
+        <small>of the launch window sample</small></div>
+    </div>
+    ${bundle.firstSignature ? `<p class="hint">First reached tx: <a href="${esc(solscanTx(bundle.firstSignature))}" target="_blank" rel="noopener">${esc(short(bundle.firstSignature))} ↗</a> · slot ${bundle.firstSlot.toLocaleString()} · ${esc(fmtDate(bundle.firstBlockTime))}</p>` : ''}`
+    : `<div class="empty">${esc(bundle.verdict)}</div>`}
+  <p class="hint">${esc(bundle.verdict)}</p>`;
+}
+function liquidityHtml(liqA) {
+  if (!liqA) return '';
+  return `<h3>Liquidity panel <span class="muted">(roadmap #5, Phase 3 partial — DexScreener)</span></h3>
+  ${liqA.available ? `<div class="cards">
+      <div class="card"><label>Deepest pool</label><div class="big">${liqA.liquidityUsd !== null ? fmtUsd(liqA.liquidityUsd) : '—'}</div>
+        <small>${esc(liqA.deepest.dexId)} · ${liqA.pairCount} Solana pair(s) · total ${liqA.totalLiquidityUsd !== null ? fmtUsd(liqA.totalLiquidityUsd) : '—'}</small></div>
+      <div class="card"><label>Liquidity / market cap</label><div class="big ${liqA.liqMcapRatio !== null && liqA.liqMcapRatio < 0.02 ? 'bad' : ''}">${liqA.liqMcapRatio !== null ? (liqA.liqMcapRatio * 100).toFixed(2) + '%' : '—'}</div>
+        <small>market cap ${liqA.marketCapUsd !== null ? fmtUsd(liqA.marketCapUsd) : 'unknown'}</small></div>
+      <div class="card"><label>Pool age</label><div class="big">${liqA.pairAgeDays !== null ? (liqA.pairAgeDays < 1 ? Math.round(liqA.pairAgeDays * 24) + 'h' : liqA.pairAgeDays.toFixed(1) + 'd') : '—'}</div>
+        <small>deepest pair created ${liqA.deepest.pairCreatedAt ? esc(fmtDate(liqA.deepest.pairCreatedAt / 1000)) : 'unknown'}</small></div>
+      <div class="card"><label>24h buys vs sells</label><div class="big">${liqA.buys24h !== null ? liqA.buys24h.toLocaleString() + ' / ' + liqA.sells24h.toLocaleString() : '—'}</div>
+        <small>${liqA.imbalance !== null ? 'imbalance ' + (liqA.imbalance * 100).toFixed(1) + '% (buy-positive)' : 'no trade data'}</small></div>
+      <div class="card"><label>24h volume / turnover</label><div class="big">${liqA.volume24hUsd !== null ? fmtUsd(liqA.volume24hUsd) : '—'}</div>
+        <small>${liqA.turnover !== null ? liqA.turnover.toFixed(2) + '× deepest liquidity' : 'turnover unknown'}</small></div>
+      <div class="card"><label>LP lock status</label><div class="big warn">UNKNOWN</div>
+        <small>no lock evidence in DexScreener · no unlock date claimed</small></div>
+    </div>
+    <table><thead><tr><th>DEX</th><th>Pair</th><th>Liquidity</th><th>24h volume</th><th>Buys/Sells 24h</th></tr></thead>
+    <tbody>${liqA.pairs.slice(0, 5).map((pair) => `<tr>
+      <td>${esc(pair.dexId)}</td>
+      <td class="mono"><a href="${esc(pair.url)}" target="_blank" rel="noopener">${esc(short(pair.pairAddress))} ↗</a></td>
+      <td>${pair.liquidity && pair.liquidity.usd != null ? fmtUsd(pair.liquidity.usd) : '—'}</td>
+      <td>${pair.volume && pair.volume.h24 != null ? fmtUsd(pair.volume.h24) : '—'}</td>
+      <td>${pair.txns && pair.txns.h24 ? pair.txns.h24.buys.toLocaleString() + ' / ' + pair.txns.h24.sells.toLocaleString() : '—'}</td></tr>`).join('')}</tbody></table>`
+    : `<div class="empty">${esc(liqA.verdict)}</div>`}
+  <p class="hint">${esc(liqA.verdict)}</p>`;
+}
+
+let lastTokenReport = null;
+async function scanToken(rawMint) {
+  const mint = (rawMint || '').trim();
+  const errBox = $('#tokenError'), box = $('#tokenResult'), btn = $('#tokenBtn');
+  errBox.hidden = true;
+  if (!isValidSolanaAddress(mint)) {
+    errBox.textContent = 'That is not a valid Solana address (base58, 32 bytes). Check for missing characters and paste the full mint.';
+    errBox.hidden = false; return;
+  }
+  btn.disabled = true; btn.textContent = 'Investigating…';
+  box.innerHTML = '<div class="loading"><span class="spinner"></span> Reading mint account, supply, largest holders and liquidity from live sources… public RPC is sequential, this can take a few seconds.</div>';
+  try {
+    const [account, supply, dex] = await Promise.all([
+      rpc('getAccountInfo', [mint, { encoding: 'jsonParsed' }]).catch(() => null),
+      rpc('getTokenSupply', [mint]).catch(() => null),
+      fetchDexScreener(mint),
+    ]);
+    if (!account || !account.value) throw new Error('No account found at that address on mainnet-beta. Is it a token mint?');
+    const parsed = account.value.data && account.value.data.parsed;
+    const mintInfo = parsed && parsed.type === 'mint' ? parsed.info : null;
+    if (!mintInfo) throw new Error('That address exists but is not a token mint account. Paste the token mint, not a wallet or pool.');
+    const supplyUi = supply ? supply.value.uiAmount : Number(mintInfo.supply) / Math.pow(10, mintInfo.decimals);
+    const decimals = mintInfo.decimals;
+
+    let holders = null, sigs = null;
+    try {
+      const largest = await rpc('getTokenLargestAccounts', [mint]);
+      holders = largest.value;
+    } catch { holders = null; }
+    try { sigs = await rpc('getSignaturesForAddress', [mint, { limit: 20 }]); } catch { sigs = null; }
+    const churn = churnProxy(sigs || []);
+    const earliest = await fetchEarliestMintEvidence(mint, dex);
+    const creator = creatorCandidates({ mintInfo, dex, mint,
+      earliestSig: earliest.earliestSig, earliestTx: earliest.earliestTx,
+      sigWindow: earliest.sigWindow });
+
+    const liquidity = liquidityAnalysis(dex);
+    const bundle = bundleHeuristic({ sigs: earliest.earliestWindow,
+      pairCreatedAt: dex && dex.deepest.pairCreatedAt ? dex.deepest.pairCreatedAt / 1000 : null,
+      reachedStart: earliest.reachedStart });
+    const freshCluster = await fetchFreshWalletCluster(holders, supplyUi);
+    const risk = computeTokenRisk({ mintInfo, holders, supplyUi, dex });
+    const name = dex ? dex.deepest.baseToken.name : 'Unknown token';
+    const symbol = dex ? dex.deepest.baseToken.symbol : short(mint);
+    const price = dex && dex.deepest.priceUsd ? Number(dex.deepest.priceUsd) : null;
+    const liq = dex && dex.deepest.liquidity ? dex.deepest.liquidity.usd : null;
+    const conc = risk.factors.find((f) => f.name === 'Holder concentration');
+
+    // Alerts from real findings
+    if (mintInfo.mintAuthority) Alerts.push('warning', `${symbol}: mint authority not revoked`,
+      'Dev can mint new supply at any time. Mint authority ' + short(mintInfo.mintAuthority) + '.', solscanToken(mint));
+    if (mintInfo.freezeAuthority) Alerts.push('warning', `${symbol}: freeze authority present`,
+      'Holder token accounts can be frozen by ' + short(mintInfo.freezeAuthority) + '.', solscanToken(mint));
+    if (conc && conc.top10 >= 60) Alerts.push('critical', `${symbol}: extreme holder concentration`,
+      `Top 10 accounts hold ${conc.top10.toFixed(1)}% of supply (includes pool vaults). Coordinated exit risk is high.`, solscanToken(mint));
+    else if (conc && conc.top10 >= 40) Alerts.push('warning', `${symbol}: high holder concentration`,
+      `Top 10 accounts hold ${conc.top10.toFixed(1)}% of supply (includes pool vaults).`, solscanToken(mint));
+    if (liq !== null && liq < 10000) Alerts.push('warning', `${symbol}: thin liquidity`,
+      `Deepest pool holds only ${fmtUsd(liq)}. A modest sell can crash price.`, dex.deepest.url);
+    if (freshCluster.flagged) Alerts.push(freshCluster.severity, `${symbol}: fresh-wallet cluster`,
+      freshCluster.verdict, solscanToken(mint));
+    if (bundle.flagged) Alerts.push('warning', `${symbol}: strong launch burst (bundle heuristic)`,
+      bundle.verdict, bundle.firstSignature ? solscanTx(bundle.firstSignature) : solscanToken(mint));
+    if (liquidity.available && liquidity.liqMcapRatio !== null && liquidity.liqMcapRatio < 0.01)
+      Alerts.push('warning', `${symbol}: liquidity under 1% of market cap`,
+        `Deepest pool ${fmtUsd(liquidity.liquidityUsd)} vs market cap ${fmtUsd(liquidity.marketCapUsd)}. LP lock status UNKNOWN.`,
+        dex.deepest.url);
+    if (!mintInfo.mintAuthority && !mintInfo.freezeAuthority) Alerts.push('info', `${symbol}: authorities revoked`,
+      'Mint and freeze authority are both revoked — a positive safety signal.', solscanToken(mint));
+
+    // Agent notes + memory comparison
+    const prev = MemoryStore.previousScan(mint);
+    MemoryStore.addNote('Watcher',
+      `${symbol} scanned: supply ${fmtNum(supplyUi)}, price ${price !== null ? fmtUsd(price) : 'unknown'}, liquidity ${liq !== null ? fmtUsd(liq) : 'unknown'}, risk ${risk.total}/100 (${risk.category}).`, mint);
+    MemoryStore.addNote('Risk',
+      risk.factors.filter((f) => f.score / f.max >= 0.6).map((f) => f.name).join(', ') ||
+      'No single factor is in the danger zone for ' + symbol + '.', mint);
+    if (prev && prev.risk !== undefined) {
+      const delta = risk.total - prev.risk;
+      MemoryStore.addNote('Memory',
+        `Previous scan of ${symbol} (${timeAgo(prev.at / 1000)}) scored ${prev.risk}/100; now ${risk.total}/100 (${delta > 0 ? '+' : ''}${delta}). ` +
+        (prev.top10 !== undefined && conc && conc.top10 !== undefined
+          ? `Top-10 concentration moved ${prev.top10.toFixed(1)}% → ${conc.top10.toFixed(1)}%.` : ''), mint);
+      if (delta >= 15) Alerts.push('warning', `${symbol}: risk jumped since last scan`,
+        `Risk score rose from ${prev.risk} to ${risk.total} since ${timeAgo(prev.at / 1000)}.`, solscanToken(mint));
+    }
+    MemoryStore.addNote('Watcher',
+      creator.candidates.length
+        ? `${symbol} creator discovery: ${creator.candidates.length} candidate(s), top ${short(creator.candidates[0].address)} ` +
+          `(${creator.candidates[0].confidence} confidence, ${creator.candidates[0].roles.join('; ')}). Candidates only — not proven identity.`
+        : `${symbol} creator discovery: no candidate surfaced from authorities/reachable history.`, mint);
+    MemoryStore.addNote('Risk',
+      `${symbol} Phase 3: fresh-cluster ${freshCluster.available ? freshCluster.freshCount + ' fresh in top-' + freshCluster.sampleSize + ' sample (' + freshCluster.freshPct.toFixed(2) + '%)' + (freshCluster.flagged ? ' FLAGGED' : '') : 'unavailable'}; ` +
+      `bundle heuristic ${bundle.available ? bundle.level : 'not run (launch window not reached)'}; ` +
+      `liquidity ${liquidity.available ? fmtUsd(liquidity.liquidityUsd) + (liquidity.liqMcapRatio !== null ? ' (' + (liquidity.liqMcapRatio * 100).toFixed(2) + '% of mcap)' : '') : 'unknown'}, LP lock UNKNOWN.`, mint);
+    MemoryStore.saveScan(mint, { kind: 'token', symbol, risk: risk.total, top10: conc ? conc.top10 : undefined, supplyUi,
+      freshCluster: { flagged: freshCluster.flagged, freshCount: freshCluster.freshCount, freshPct: freshCluster.freshPct },
+      bundleLevel: bundle.available ? bundle.level : null,
+      liqMcapRatio: liquidity.liqMcapRatio,
+      creatorCandidates: creator.candidates.map((c) => ({ address: c.address, confidence: c.confidence, roles: c.roles })) });
+    Watchlist.add('token', mint, symbol);
+    $('#statScans').textContent = MemoryStore.scanCount();
+
+    lastTokenReport = { mint, name, symbol, supplyUi, decimals, mintInfo, risk, dex, holders, churn, creator, liquidity, bundle, freshCluster, scannedAt: new Date().toISOString() };
+
+    box.innerHTML = `
+      <div class="report-head">
+        <div><h3>${esc(name)} <span class="muted">(${esc(symbol)})</span></h3>
+        <span class="addr">${esc(mint)}</span><br>
+        <a href="${esc(solscanToken(mint))}" target="_blank" rel="noopener">Solscan token ↗</a>
+        ${dex ? ` · <a href="${esc(dex.deepest.url)}" target="_blank" rel="noopener">DexScreener pair ↗</a>` : ''}</div>
+        <span class="badge ${risk.total >= 60 ? 'critical' : risk.total >= 40 ? 'warning' : 'ok'}">${esc(risk.category.toUpperCase())} RISK ${risk.total}/100</span>
+      </div>
+      <div class="cards">
+        <div class="card"><label>Total supply</label><div class="big">${fmtNum(supplyUi)}</div><small>${decimals} decimals · on-chain</small></div>
+        <div class="card"><label>Price</label><div class="big">${price !== null ? fmtUsd(price) : '—'}</div>
+          <small>${dex && dex.deepest.priceChange ? '24h ' + fmtPct(dex.deepest.priceChange.h24) + ' · DexScreener' : 'no market data'}</small></div>
+        <div class="card"><label>Liquidity (deepest pool)</label><div class="big">${liq !== null ? fmtUsd(liq) : 'Unknown'}</div>
+          <small>${dex ? esc(dex.deepest.dexId) + ' · ' + dex.pairCount + ' pair(s)' : 'no pool found'}</small></div>
+        <div class="card"><label>Mint authority</label><div class="big ${mintInfo.mintAuthority ? 'bad' : 'good'}">${mintInfo.mintAuthority ? 'NOT revoked' : 'Revoked ✓'}</div>
+          <small>${mintInfo.mintAuthority ? esc(short(mintInfo.mintAuthority)) : 'supply fixed'}</small></div>
+        <div class="card"><label>Freeze authority</label><div class="big ${mintInfo.freezeAuthority ? 'warn' : 'good'}">${mintInfo.freezeAuthority ? 'Present' : 'Revoked ✓'}</div>
+          <small>${mintInfo.freezeAuthority ? esc(short(mintInfo.freezeAuthority)) : 'cannot freeze holders'}</small></div>
+        <div class="card"><label>Top-10 concentration</label><div class="big">${conc && conc.top10 !== undefined ? conc.top10.toFixed(2) + '%' : '—'}</div>
+          <small>incl. pool vaults (upper bound)</small></div>
+      </div>
+      ${riskHtml(risk)}
+      ${liquidityHtml(liquidity)}
+      ${freshClusterHtml(freshCluster)}
+      ${bundleHtml(bundle)}
+      ${creatorHtml(creator)}
+      <h3>Holder churn — activity proxy <span class="muted">(roadmap #6, v1.5)</span></h3>
+      ${churn.available ? `<div class="cards">
+        <div class="card"><label>Mint activity pace</label><div class="big">${churn.ratePerHour >= 10 ? Math.round(churn.ratePerHour) : churn.ratePerHour.toFixed(1)} tx/h</div>
+          <small>last ${churn.txCount} mint signatures over ${churn.spanHours < 1 ? Math.round(churn.spanHours * 60) + ' min' : churn.spanHours.toFixed(1) + ' h'}</small></div>
+        <div class="card"><label>Failed share</label><div class="big">${Math.round(churn.failedShare * 100)}%</div><small>of those signatures</small></div>
+        <div class="card"><label>Last mint activity</label><div class="big">${esc(timeAgo(Date.now() / 1000 - churn.lastAgeHours * 3600))}</div><small>most recent signature</small></div>
+      </div><p class="hint">${esc(churn.verdict)} This is an activity-pace proxy from mint signatures,
+      <strong>not</strong> a holder-count change — true churn needs holder snapshots over time (Phase 2).</p>`
+        : `<div class="empty">${esc(churn.verdict)} Churn proxy unavailable — not estimated.</div>`}
+      <h3>Largest holder accounts</h3>
+      ${holders && holders.length ? `<table><thead><tr><th>#</th><th>Token account</th><th>% of supply</th><th>Amount</th></tr></thead>
+        <tbody>${holders.slice(0, 10).map((h, i) => `<tr><td>${i + 1}</td>
+          <td class="mono"><a href="${esc(solscanAccount(h.address))}" target="_blank" rel="noopener">${esc(short(h.address))} ↗</a></td>
+          <td>${supplyUi > 0 ? ((h.uiAmount / supplyUi) * 100).toFixed(3) + '%' : '—'}</td>
+          <td>${fmtNum(h.uiAmount)}</td></tr>`).join('')}</tbody></table>
+        <p class="hint">These are token accounts, not necessarily people — the largest is often the DEX liquidity vault.</p>`
+        : '<div class="empty">Largest-holder list unavailable right now (public RPC limit). Re-scan in a minute; risk confidence already reflects this.</div>'}
+      <h3>Recent mint activity</h3>
+      ${sigs && sigs.length ? `<table><thead><tr><th>When</th><th>Signature</th><th>Status</th></tr></thead>
+        <tbody>${sigs.slice(0, 10).map((s) => `<tr><td>${esc(fmtDate(s.blockTime))}<br><small class="muted">${esc(timeAgo(s.blockTime))}</small></td>
+          <td class="mono"><a href="${esc(solscanTx(s.signature))}" target="_blank" rel="noopener">${esc(short(s.signature))} ↗</a></td>
+          <td>${s.err ? '<span class="bad">failed</span>' : '<span class="good">success</span>'}</td></tr>`).join('')}</tbody></table>`
+        : '<div class="empty">No recent signatures returned for this mint.</div>'}
+      <div class="actions">
+        <button class="btn ghost" id="exportToken">⬇ Download investigation JSON</button>
+        <button class="btn ghost" id="copyToken">Copy summary</button>
+      </div>`;
+    $('#exportToken').addEventListener('click', () => downloadJson('solwatch-' + symbol + '-report.json', lastTokenReport));
+    box.querySelectorAll('[data-creator-watch]').forEach((b) =>
+      b.addEventListener('click', () => {
+        $('#walletInput').value = b.dataset.creatorWatch;
+        $('#walletLabel').value = symbol + ' creator candidate';
+        showView('wallet');
+        scanWallet(b.dataset.creatorWatch, symbol + ' creator candidate', '');
+      }));
+    box.querySelectorAll('[data-watch-wallet]').forEach((b) =>
+      b.addEventListener('click', () => {
+        $('#walletInput').value = b.dataset.watchWallet;
+        $('#walletLabel').value = symbol + ' ' + (b.dataset.watchLabel || 'holder');
+        showView('wallet');
+        scanWallet(b.dataset.watchWallet, symbol + ' ' + (b.dataset.watchLabel || 'holder'), '');
+      }));
+    $('#copyToken').addEventListener('click', () => {
+      const text = `SOLWATCH: ${name} (${symbol}) risk ${risk.total}/100 ${risk.category}. ` +
+        `Mint authority ${mintInfo.mintAuthority ? 'NOT revoked' : 'revoked'}, freeze ${mintInfo.freezeAuthority ? 'present' : 'revoked'}, ` +
+        `top10 ${conc && conc.top10 !== undefined ? conc.top10.toFixed(1) + '%' : 'unknown'}, liquidity ${liq !== null ? fmtUsd(liq) : 'unknown'} (LP lock UNKNOWN), ` +
+        `fresh-cluster ${freshCluster.flagged ? 'FLAGGED' : 'not flagged'}, bundle heuristic ${bundle.available ? bundle.level : 'not run'}. ${solscanToken(mint)}`;
+      navigator.clipboard && navigator.clipboard.writeText(text);
+      $('#copyToken').textContent = 'Copied ✓';
+    });
+  } catch (e) {
+    errBox.textContent = e.message;
+    errBox.hidden = false;
+    box.innerHTML = '<div class="empty">Scan failed — see the message above. Nothing was faked to fill the gap.</div>';
+  } finally {
+    btn.disabled = false; btn.textContent = 'Investigate token';
+  }
+}
+function downloadJson(filename, obj) {
+  const blob = new Blob([JSON.stringify(obj, null, 2)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = filename; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
+
+/* ============================ wallet watch ============================== */
+/* Classify one parsed transaction for a wallet from balance deltas PLUS
+   instruction evidence (Phase 2):
+   swap (sell) = token out + asset in; DEX program in tx raises confidence
+   swap (buy)  = token in + SOL/token out with DEX evidence
+   burn        = burn instruction + token out, nothing back
+   liquidity   = liquidity instruction evidence with token/LP movement
+   transfer    = token out, nothing back (distribution/treasury — NOT a sale)
+   receive     = token in without clear buy evidence
+   unknown     = failed / no balance change / unclassifiable            */
+function classifyTx(tx, wallet) {
+  if (!tx || !tx.meta) return { kind: 'unknown', label: 'Unknown', confidence: 'Low', evidence: 'Transaction data unavailable.' };
+  if (tx.meta.err) return { kind: 'unknown', label: 'Failed tx', confidence: 'High', evidence: 'Transaction failed on-chain; no balances moved.' };
+  const keys = (tx.transaction.message.accountKeys || []).map((k) => (typeof k === 'string' ? k : k.pubkey));
+  const idx = keys.indexOf(wallet);
+  let solDelta = 0;
+  if (idx >= 0 && tx.meta.preBalances && tx.meta.postBalances) {
+    solDelta = (tx.meta.postBalances[idx] - tx.meta.preBalances[idx]) / 1e9;
+    // Fee payer's SOL delta includes the network fee; don't read a tiny
+    // fee-only dip as "paid for a buy".
+    if (idx === 0 && tx.meta.fee) solDelta += tx.meta.fee / 1e9;
+  }
+  const deltas = new Map();
+  const add = (list, sign) => (list || []).forEach((b) => {
+    if (b.owner !== wallet) return;
+    const amt = (b.uiTokenAmount && b.uiTokenAmount.uiAmount) || 0;
+    deltas.set(b.mint, (deltas.get(b.mint) || 0) + sign * amt);
+  });
+  add(tx.meta.postTokenBalances, +1);
+  add(tx.meta.preTokenBalances, -1);
+  const out = [...deltas.entries()].filter(([, v]) => v < -1e-9);
+  const inn = [...deltas.entries()].filter(([, v]) => v > 1e-9);
+  const fmtSide = (arr) => arr.map(([m, v]) => fmtNum(Math.abs(v)) + ' of ' + short(m)).join(', ');
+  const ix = instructionEvidence(tx);
+  const dexNote = ix.dexNames.length ? ` DEX route: ${ix.dexNames.join(', ')}.` : '';
+  const typeNote = ix.types.length ? ` Instructions: ${ix.types.slice(0, 5).join(', ')}.` : '';
+  const base = { programs: ix.programs, instructionTypes: ix.types, dexNames: ix.dexNames,
+    solDelta, tokenOut: out.map(([mint, v]) => ({ mint, amount: Math.abs(v) })),
+    tokenIn: inn.map(([mint, v]) => ({ mint, amount: v })) };
+
+  if (ix.burn && out.length && !inn.length && solDelta <= 0.00001) {
+    return { ...base, kind: 'burn', subtype: 'burn', label: 'Burn', confidence: 'High',
+      evidence: `Burn instruction destroyed ${fmtSide(out)}; nothing received back. Supply-reducing, not a sale.${typeNote}` };
+  }
+  if (ix.liquidity && (out.length || inn.length)) {
+    const removing = inn.length && out.length;
+    return { ...base, kind: 'liquidity', subtype: removing ? 'liquidity-ish (remove/rebalance)' : 'liquidity-ish (add)',
+      label: removing ? 'Liquidity-ish (remove/rebalance)' : 'Liquidity-ish (add)', confidence: 'Medium',
+      evidence: `Liquidity instruction evidence with token movement (out: ${out.length ? fmtSide(out) : 'none'}; in: ${inn.length ? fmtSide(inn) : 'none'}). ` +
+        'Labelled liquidity-ish, not a confirmed pool withdrawal — protocol decoding is Phase 3.' + dexNote + typeNote };
+  }
+  if (out.length && (inn.length || solDelta > 0.00001)) {
+    return { ...base, kind: 'swap', subtype: 'sell',
+      label: ix.dexNames.length ? 'Swap sell (DEX evidence)' : 'Swap-like sell',
+      confidence: ix.dexNames.length ? 'High' : 'Medium',
+      evidence: `Sent ${fmtSide(out)}; received ${inn.length ? fmtSide(inn) : ''}${inn.length && solDelta > 0.00001 ? ' + ' : ''}${solDelta > 0.00001 ? fmtNum(solDelta, 4) + ' SOL' : ''}. ` +
+        'Token out + asset in = sell evidence.' + dexNote + typeNote };
+  }
+  if (inn.length && (solDelta < -0.00001 || out.length)) {
+    // out.length here is empty by the branch above unless solDelta covers it;
+    // token-in + SOL-out is buy-shaped.
+    return { ...base, kind: ix.dexNames.length ? 'swap' : 'receive',
+      subtype: 'buy', label: ix.dexNames.length ? 'Swap buy (DEX evidence)' : 'Receive (possible buy)',
+      confidence: ix.dexNames.length ? 'High' : 'Medium',
+      evidence: `Received ${fmtSide(inn)}; SOL balance fell ${fmtNum(Math.abs(solDelta), 4)} (fee-adjusted). ` +
+        (ix.dexNames.length ? 'DEX route present = buy evidence.' : 'Consistent with a buy, no DEX program identified.') + dexNote + typeNote };
+  }
+  if (out.length) {
+    return { ...base, kind: 'transfer', subtype: 'transfer', label: 'Transfer out / distribution',
+      confidence: 'High',
+      evidence: `Sent ${fmtSide(out)} with no asset received back in this tx. This is NOT counted as a sale — could be treasury, another wallet, liquidity or burn.` + dexNote + typeNote };
+  }
+  if (inn.length) {
+    return { ...base, kind: 'receive', subtype: 'receive', label: 'Receive', confidence: 'High',
+      evidence: `Received ${fmtSide(inn)} with no matching payment detected in this tx (airdrop, transfer in, or claim).` + typeNote };
+  }
+  if (Math.abs(solDelta) > 0.00001) {
+    return { ...base, kind: solDelta < 0 ? 'transfer' : 'receive', subtype: 'sol',
+      label: solDelta < 0 ? 'SOL out' : 'SOL in', confidence: 'High',
+      evidence: `SOL balance ${solDelta > 0 ? 'rose' : 'fell'} ${fmtNum(Math.abs(solDelta), 4)} SOL (fee-adjusted); no token balance change for this wallet.` };
+  }
+  return { ...base, kind: 'unknown', subtype: 'other', label: 'Other interaction', confidence: 'Low',
+    evidence: 'No SOL/token balance change detected for this wallet (approval, account creation, or interaction only).' + dexNote + typeNote };
+}
+
+function activityScore(sigs) {
+  const now = Date.now() / 1000;
+  const times = sigs.filter((s) => s.blockTime).map((s) => s.blockTime);
+  const last = times[0] || null;
+  const in24h = times.filter((t) => now - t < 86400).length;
+  const in7d = times.filter((t) => now - t < 7 * 86400).length;
+  const success = sigs.length ? sigs.filter((s) => !s.err).length / sigs.length : 0;
+  let score = 0;
+  if (last) {
+    const ageH = (now - last) / 3600;
+    score += ageH < 1 ? 40 : ageH < 6 ? 34 : ageH < 24 ? 27 : ageH < 72 ? 18 : ageH < 24 * 7 ? 11 : ageH < 24 * 30 ? 5 : 1;
+  }
+  score += Math.min(30, in24h * 6);
+  score += Math.min(20, in7d * 2);
+  score += Math.round(success * 10);
+  score = Math.min(100, score);
+  const verdict = score >= 70 ? '🔥 Hot — moving now' : score >= 45 ? 'Active' : score >= 20 ? 'Warming / occasional' : '❄ Cold / dormant';
+  // Revival: latest tx recent, but the one before it was >30 days earlier
+  let revivalGapDays = null;
+  if (times.length >= 2 && now - times[0] < 7 * 86400 && times[0] - times[1] > 30 * 86400) {
+    revivalGapDays = Math.round((times[0] - times[1]) / 86400);
+  }
+  return { score, verdict, last, in24h, in7d, success, revivalGapDays };
+}
+
+let lastWalletReport = null;
+async function scanWallet(rawAddr, rawLabel, rawBsc) {
+  const wallet = (rawAddr || '').trim();
+  const label = (rawLabel || '').trim();
+  const bscAddress = (rawBsc || '').trim();
+  const errBox = $('#walletError'), box = $('#walletResult'), btn = $('#walletBtn');
+  errBox.hidden = true;
+  if (!isValidSolanaAddress(wallet)) {
+    errBox.textContent = 'That is not a valid Solana wallet address (base58, 32 bytes). Paste the full address.';
+    errBox.hidden = false; return;
+  }
+  if (bscAddress && !isValidBscAddress(bscAddress)) {
+    errBox.textContent = 'That BSC address is not valid (needs 0x + 40 hex characters). Fix it or clear the BSC field.';
+    errBox.hidden = false; return;
+  }
+  btn.disabled = true; btn.textContent = 'Watching…';
+  box.innerHTML = '<div class="loading"><span class="spinner"></span> Reading balance, token holdings and recent transactions, then classifying them from parsed balance changes…</div>';
+  try {
+    const balanceRes = await rpc('getBalance', [wallet]);
+    const sol = balanceRes.value / 1e9;
+    const sigs = await rpc('getSignaturesForAddress', [wallet, { limit: 20 }]).catch(() => []);
+    let holdings = [];
+    for (const programId of ['TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA', 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb']) {
+      try {
+        const res = await rpc('getTokenAccountsByOwner', [wallet, { programId }, { encoding: 'jsonParsed' }]);
+        holdings = holdings.concat((res.value || []).map((a) => {
+          const info = a.account.data.parsed.info;
+          return { mint: info.mint, amount: info.tokenAmount.uiAmount, decimals: info.tokenAmount.decimals, account: a.pubkey };
+        }).filter((h) => h.amount > 0));
+      } catch { /* program may have no accounts / RPC limit — continue */ }
+    }
+    holdings.sort((a, b) => b.amount - a.amount);
+
+    // Classify up to 6 most recent transactions with parsed evidence
+    const classified = [];
+    for (const s of sigs.slice(0, 6)) {
+      let cls = { kind: 'unknown', label: 'Not classified', evidence: 'Parsed transaction unavailable (RPC limit).' };
+      try {
+        const tx = await rpc('getTransaction', [s.signature,
+          { encoding: 'jsonParsed', maxSupportedTransactionVersion: 0 }], { cacheMs: 3600000 });
+        cls = classifyTx(tx, wallet);
+      } catch { /* keep honest unknown */ }
+      classified.push({ ...s, cls });
+    }
+    const act = activityScore(sigs);
+    const reputation = devReputation({ activity: act, classified, holdingsCount: holdings.length, sol });
+    // Cross-chain (roadmap #7): live BSC balance/nonce, labelled failure.
+    let bsc = null, bscError = null;
+    if (bscAddress) {
+      try { bsc = await fetchBscWatch(bscAddress); }
+      catch (e) { bscError = e.message; }
+    }
+    const displayName = label || short(wallet);
+    const swaps = classified.filter((c) => c.cls.kind === 'swap' && c.cls.subtype !== 'buy');
+    const buys = classified.filter((c) => c.cls.kind === 'swap' && c.cls.subtype === 'buy');
+    const transfers = classified.filter((c) => c.cls.kind === 'transfer');
+
+    if (act.revivalGapDays) Alerts.push('critical', `${displayName}: dormant wallet just woke up`,
+      `First activity after ~${act.revivalGapDays} days of silence, ${timeAgo(act.last)}. A rich dev moving again can precede a relaunch or an exit.`,
+      solscanAccount(wallet));
+    if (swaps.length) Alerts.push('warning', `${displayName}: swap-like sell evidence`,
+      `${swaps.length} of the last ${classified.length} transactions show tokens out + asset in. Check evidence before acting.`,
+      solscanTx(swaps[0].signature));
+    if (transfers.length >= 2) Alerts.push('warning', `${displayName}: repeated distributions`,
+      `${transfers.length} recent transfers out with nothing received back — possible exit preparation, not confirmed sales.`,
+      solscanAccount(wallet));
+    if (act.last && Date.now() / 1000 - act.last > 30 * 86400) Alerts.push('info', `${displayName}: dormant`,
+      `No transactions for ${timeAgo(act.last).replace(' ago', '')}. First move after silence will be the signal.`, solscanAccount(wallet));
+
+    const prev = MemoryStore.previousScan(wallet);
+    MemoryStore.addNote('Watcher',
+      `${displayName}: ${fmtNum(sol, 4)} SOL, ${holdings.length} token holding(s), activity ${act.score}/100 (${act.verdict}), last tx ${act.last ? timeAgo(act.last) : 'none found'}.`, wallet);
+    MemoryStore.addNote('Risk',
+      swaps.length ? `${displayName} shows ${swaps.length} swap-like transaction(s) in the last ${classified.length} — sell evidence present.`
+        : transfers.length ? `${displayName} shows ${transfers.length} transfer(s) out, no confirmed swap in the last ${classified.length}. Distribution ≠ sale.`
+        : `${displayName}: no sell or distribution evidence in the last ${classified.length} transactions.`, wallet);
+    if (prev && prev.sol !== undefined) {
+      MemoryStore.addNote('Memory',
+        `Previous watch of ${displayName} (${timeAgo(prev.at / 1000)}): ${fmtNum(prev.sol, 4)} SOL, activity ${prev.activity}/100. Now ${fmtNum(sol, 4)} SOL, activity ${act.score}/100.`, wallet);
+    }
+    if (bsc) MemoryStore.addNote('Watcher',
+      `${displayName} cross-chain: BSC ${short(bscAddress)} holds ${bsc.balanceBnb !== null ? fmtNum(bsc.balanceBnb, 4) : 'unknown'} BNB, ` +
+      `${bsc.txCount !== null ? bsc.txCount + ' outgoing tx(s)' : 'tx count unavailable'} (public BSC RPC). ` +
+      'Solana↔BSC identity link is user-asserted, not proven on-chain.', wallet);
+    MemoryStore.addNote('Risk',
+      `${displayName} reputation heuristic: ${reputation.score}/100 caution (${reputation.grade}). ${reputation.disclaimer}`, wallet);
+    MemoryStore.saveScan(wallet, { kind: 'wallet', label: displayName, sol, activity: act.score,
+      reputation: reputation.score, bscAddress: bscAddress || undefined,
+      bscBalanceBnb: bsc ? bsc.balanceBnb : undefined,
+      lastTxAt: act.last,
+      recentEvents: classified.filter((c) => c.blockTime).map((c) => ({
+        at: c.blockTime, kind: c.cls.kind, subtype: c.cls.subtype || null, signature: c.signature })) });
+    const coord = renderCoordinated();
+    if (coord && coord.clusters.length) {
+      const c = coord.clusters[0];
+      Alerts.push('warning', 'Coordinated activity pattern across watched wallets',
+        `${c.labels.join(' + ')}: ${c.eventCount} ${c.kinds.join('/')} event(s) within one hour. Pattern only — check evidence.`,
+        c.signatures.length ? solscanTx(c.signatures[0]) : null);
+      MemoryStore.addNote('Risk',
+        `Coordinated-activity check: ${coord.verdict}`, wallet);
+    }
+    Watchlist.add('wallet', wallet, label, bscAddress);
+    $('#statScans').textContent = MemoryStore.scanCount();
+    lastWalletReport = { wallet, label: displayName, sol, holdings, activity: act, classified,
+      reputation, bsc, bscError, scannedAt: new Date().toISOString() };
+
+    box.innerHTML = `
+      <div class="report-head">
+        <div><h3>${esc(displayName)}</h3><span class="addr">${esc(wallet)}</span><br>
+        <a href="${esc(solscanAccount(wallet))}" target="_blank" rel="noopener">Solscan account ↗</a></div>
+        <span class="badge ${act.score >= 70 ? 'critical' : act.score >= 45 ? 'warning' : 'info'}">ACTIVITY ${act.score}/100 · ${esc(act.verdict)}</span>
+      </div>
+      ${act.revivalGapDays ? `<div class="error" style="background:rgba(255,180,84,.1);border-color:rgba(255,180,84,.5);color:#ffd9a3">
+        ⚠ Revival signal: this wallet was silent ~${act.revivalGapDays} days, then moved ${esc(timeAgo(act.last))}.</div>` : ''}
+      <div class="cards">
+        <div class="card"><label>SOL balance</label><div class="big">${fmtNum(sol, 4)} SOL</div><small>live from RPC</small></div>
+        <div class="card"><label>Last transaction</label><div class="big">${act.last ? esc(timeAgo(act.last)) : 'None found'}</div>
+          <small>${act.last ? esc(fmtDate(act.last)) : 'no signatures returned'}</small></div>
+        <div class="card"><label>Transactions 24h / 7d</label><div class="big">${act.in24h} / ${act.in7d}</div>
+          <small>of last ${sigs.length} signatures</small></div>
+        <div class="card"><label>Success rate</label><div class="big">${Math.round(act.success * 100)}%</div><small>last ${sigs.length} txs</small></div>
+        <div class="card"><label>Token holdings</label><div class="big">${holdings.length}</div><small>non-zero token accounts</small></div>
+        <div class="card"><label>Sell evidence (last ${classified.length})</label>
+          <div class="big ${swaps.length ? 'bad' : 'good'}">${swaps.length} swap-like</div>
+          <small>${transfers.length} transfer-out · ${buys.length} buy · ${classified.filter((c) => c.cls.kind === 'burn').length} burn · ${classified.filter((c) => c.cls.kind === 'liquidity').length} liquidity-ish</small></div>
+      </div>
+      <h3>Dev reputation heuristic <span class="muted">(roadmap #1, v1.5)</span></h3>
+      <div class="risk-wrap">
+        <div class="risk-score">
+          <div class="num" style="color:${reputation.score >= 60 ? 'var(--red)' : reputation.score >= 35 ? 'var(--amber)' : 'var(--green)'}">${reputation.score}<span style="font-size:20px;color:var(--faint)">/100</span></div>
+          <div class="cat">${esc(reputation.grade)}</div>
+          <small>${esc(reputation.disclaimer)}</small>
+        </div>
+        <div>${reputation.factors.map((f) => `
+          <div class="factor">
+            <div class="row"><strong>${esc(f.name)}</strong><span>+${f.points}</span></div>
+            <p>${esc(f.evidence)}</p>
+          </div>`).join('')}
+        </div></div>
+      ${bscAddress ? `<h3>Cross-chain watch — BSC <span class="muted">(roadmap #7, v1.5)</span></h3>
+      ${bsc ? `<div class="cards">
+        <div class="card"><label>BSC address</label><div class="big" style="font-size:16px">${esc(short(bscAddress))}</div>
+          <small><a href="${esc(bscscanAccount(bscAddress))}" target="_blank" rel="noopener">BscScan ↗</a></small></div>
+        <div class="card"><label>BNB balance</label><div class="big">${bsc.balanceBnb !== null ? fmtNum(bsc.balanceBnb, 4) + ' BNB' : '—'}</div>
+          <small>live · public BSC RPC (${esc(bsc.source)})</small></div>
+        <div class="card"><label>Outgoing transactions</label><div class="big">${bsc.txCount !== null ? bsc.txCount.toLocaleString() : '—'}</div>
+          <small>account nonce via eth_getTransactionCount</small></div>
+      </div><p class="hint">Solana ↔ BSC identity link is asserted by you, not proven on-chain.
+      BSC token holdings/transfers need an indexer — Phase 3.</p>`
+        : `<div class="empty">BSC lookup failed (${esc(bscError || 'unreachable')}). Balance not estimated.
+          <a href="${esc(bscscanAccount(bscAddress))}" target="_blank" rel="noopener">Check on BscScan ↗</a></div>`}` : ''}
+      <h3>Classified recent transactions <span class="muted">(parsed balance evidence)</span></h3>
+      ${classified.length ? `<table><thead><tr><th>When</th><th>Classification</th><th>Evidence</th></tr></thead>
+        <tbody>${classified.map((c) => `<tr>
+          <td>${esc(timeAgo(c.blockTime))}<br><small class="muted">${esc(fmtDate(c.blockTime))}</small></td>
+          <td><span class="badge ${esc(c.cls.kind)}">${esc(c.cls.label)}</span><br><small class="muted">confidence ${esc(c.cls.confidence || '—')}</small><br>
+            <a class="mono" href="${esc(solscanTx(c.signature))}" target="_blank" rel="noopener">${esc(short(c.signature))} ↗</a></td>
+          <td>${esc(c.cls.evidence)}</td></tr>`).join('')}</tbody></table>`
+        : '<div class="empty">No transactions found for this wallet.</div>'}
+      <h3>Top token holdings <span class="muted">(amounts, not USD value)</span></h3>
+      ${holdings.length ? `<table><thead><tr><th>Token mint</th><th>Amount</th></tr></thead>
+        <tbody>${holdings.slice(0, 12).map((h) => `<tr>
+          <td class="mono"><a href="${esc(solscanToken(h.mint))}" target="_blank" rel="noopener">${esc(short(h.mint))} ↗</a></td>
+          <td>${fmtNum(h.amount)}</td></tr>`).join('')}</tbody></table>`
+        : '<div class="empty">No non-zero token holdings found.</div>'}
+      <div class="actions">
+        <button class="btn ghost" id="exportWallet">⬇ Download wallet report JSON</button>
+        <button class="btn ghost" id="scanTopHolding" ${holdings.length ? '' : 'disabled'}>Investigate top holding as token</button>
+      </div>`;
+    $('#exportWallet').addEventListener('click', () => downloadJson('solwatch-wallet-report.json', lastWalletReport));
+    const topBtn = $('#scanTopHolding');
+    if (topBtn && holdings.length) topBtn.addEventListener('click', () => {
+      $('#mintInput').value = holdings[0].mint;
+      showView('scan');
+      scanToken(holdings[0].mint);
+    });
+  } catch (e) {
+    errBox.textContent = e.message;
+    errBox.hidden = false;
+    box.innerHTML = '<div class="empty">Wallet watch failed — see the message above.</div>';
+  } finally {
+    btn.disabled = false; btn.textContent = 'Watch wallet';
+  }
+}
+
+/* ============================ market board ============================== */
+const MARKET_TOKENS = [
+  ['bitcoin','BTC','Bitcoin'],['ethereum','ETH','Ethereum'],['solana','SOL','Solana'],
+  ['binancecoin','BNB','BNB'],['ripple','XRP','XRP'],['cardano','ADA','Cardano'],
+  ['dogecoin','DOGE','Dogecoin'],['tron','TRX','TRON'],['litecoin','LTC','Litecoin'],
+  ['avalanche-2','AVAX','Avalanche'],['chainlink','LINK','Chainlink'],['polkadot','DOT','Polkadot'],
+  ['polygon-ecosystem-token','POL','Polygon'],['near','NEAR','NEAR'],['aptos','APT','Aptos'],
+  ['sui','SUI','Sui'],['arbitrum','ARB','Arbitrum'],['optimism','OP','Optimism'],
+  ['injective-protocol','INJ','Injective'],['pepe','PEPE','Pepe'],['dogwifcoin','WIF','dogwifhat'],
+  ['bonk','BONK','Bonk'],['jupiter-exchange-solana','JUP','Jupiter'],['render-token','RENDER','Render'],
+  ['fetch-ai','FET','Fetch.ai'],['bittensor','TAO','Bittensor'],['the-open-network','TON','Toncoin'],
+  ['shiba-inu','SHIB','Shiba Inu'],['uniswap','UNI','Uniswap'],['aave','AAVE','Aave'],
+];
+let marketData = [];
+function signalTag(change24h) {
+  if (change24h === null || change24h === undefined) return ['—', 'unknown'];
+  if (change24h >= 8) return ['🔥 Hot', 'swap'];
+  if (change24h >= 2) return ['↗ Warming', 'receive'];
+  if (change24h > -2) return ['➖ Flat', 'unknown'];
+  if (change24h > -8) return ['↘ Soft', 'transfer'];
+  return ['❄ Cooling', 'info'];
+}
+function drawSpark(canvas, prices, up) {
+  if (!canvas || !prices || prices.length < 2) return;
+  const dpr = window.devicePixelRatio || 1;
+  const w = canvas.clientWidth || 180, h = 36;
+  canvas.width = w * dpr; canvas.height = h * dpr;
+  const ctx = canvas.getContext('2d');
+  ctx.scale(dpr, dpr);
+  const min = Math.min(...prices), max = Math.max(...prices), range = max - min || 1;
+  ctx.beginPath();
+  prices.forEach((p, i) => {
+    const x = (i / (prices.length - 1)) * (w - 4) + 2;
+    const y = h - 3 - ((p - min) / range) * (h - 6);
+    i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+  });
+  ctx.strokeStyle = up ? '#14f195' : '#ff5c6c';
+  ctx.lineWidth = 1.8; ctx.stroke();
+}
+function renderMarket(filter) {
+  const q = (filter || '').trim().toLowerCase();
+  const rows = marketData.filter((c) => !q || c.symbol.toLowerCase().includes(q) || c.name.toLowerCase().includes(q));
+  const green = marketData.filter((c) => (c.change24h || 0) > 0).length;
+  $('#statMarket').textContent = marketData.length ? green + '/' + marketData.length + ' green' : '—';
+  $('#marketBreadth').textContent = marketData.length
+    ? `Breadth: ${green} of ${marketData.length} green in 24h` : '';
+  $('#marketBoard').innerHTML = rows.length ? rows.map((c, i) => {
+    const [tag, cls] = signalTag(c.change24h);
+    return `<div class="coin">
+      <div class="top"><span class="sym">${esc(c.symbol)}</span><span class="badge ${cls}">${tag}</span></div>
+      <div class="name">${esc(c.name)}</div>
+      <div class="price">${fmtUsd(c.price)}</div>
+      <div class="${(c.change24h || 0) >= 0 ? 'up' : 'down'}">${fmtPct(c.change24h)} <span class="muted">24h</span></div>
+      <canvas data-spark="${i}" aria-hidden="true"></canvas>
+    </div>`;
+  }).join('') : '<div class="empty">No tokens match that filter.</div>';
+  rows.forEach((c, i) => {
+    const canvas = document.querySelector(`canvas[data-spark="${i}"]`);
+    drawSpark(canvas, c.spark, (c.change24h || 0) >= 0);
+  });
+}
+async function loadMarket() {
+  const src = $('#marketSource');
+  const ids = MARKET_TOKENS.map((t) => t[0]).join(',');
+  try {
+    const res = await fetch('https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&ids=' +
+      encodeURIComponent(ids) + '&price_change_percentage=24h&sparkline=true');
+    if (!res.ok) throw new Error('CoinGecko HTTP ' + res.status);
+    const json = await res.json();
+    const byId = Object.fromEntries(json.map((c) => [c.id, c]));
+    marketData = MARKET_TOKENS.map(([id, symbol, name]) => {
+      const c = byId[id];
+      return c ? { id, symbol, name, price: c.current_price, change24h: c.price_change_percentage_24h,
+                   spark: c.sparkline_in_7d ? c.sparkline_in_7d.price : null }
+               : { id, symbol, name, price: null, change24h: null, spark: null };
+    });
+    try { localStorage.setItem('solwatch.market.v1', JSON.stringify({ at: Date.now(), data: marketData })); } catch { /* ignore */ }
+    src.textContent = 'live · CoinGecko · ' + new Date().toLocaleTimeString('en-GB');
+    renderMarket($('#marketSearch').value);
+    const sorted = [...marketData].filter((c) => c.change24h !== null).sort((a, b) => b.change24h - a.change24h);
+    if (sorted.length) {
+      const green = marketData.filter((c) => (c.change24h || 0) > 0).length;
+      MemoryStore.addNote('Memory',
+        `Market breadth ${green}/${marketData.length} green. Leader ${sorted[0].symbol} ${fmtPct(sorted[0].change24h)}, weakest ${sorted[sorted.length - 1].symbol} ${fmtPct(sorted[sorted.length - 1].change24h)}. Wallet signals read against this.`, null);
+    }
+  } catch (e) {
+    let cached = null;
+    try { cached = JSON.parse(localStorage.getItem('solwatch.market.v1')); } catch { /* ignore */ }
+    if (cached && cached.data && cached.data.length) {
+      marketData = cached.data;
+      src.textContent = 'cached board · ' + timeAgo(cached.at / 1000) + ' (CoinGecko unavailable)';
+      renderMarket($('#marketSearch').value);
+    } else {
+      src.textContent = 'market unavailable';
+      $('#marketBoard').innerHTML = '<div class="empty">CoinGecko is unreachable and no cached board exists yet. ' +
+        'Token and wallet scans still work from Solana RPC. Tap Refresh in a minute.</div>';
+    }
+  }
+}
+
+
+
+/* ===================== 12 sophisticated modules ===================== */
+/* Every roadmap item is tappable. Live/partial items jump to the working
+   feature; planned items open an honest detail screen saying they are not
+   built yet and naming the dependency that unlocks them. No dead clicks. */
+const ROADMAP_MODULES = [
+  {
+    id: 'dev-reputation', number: 1, title: 'Dev Reputation Score',
+    status: 'partial', statusLabel: 'Partial · heuristic live',
+    phase: 'v1.5 heuristic live → Phase 2–3 full launch history',
+    summary: 'Caution score from observed wallet behaviour today; full launch history is not built yet.',
+    does: 'Scores how cautiously to treat a dev wallet. The full version will show past launches, collapses, sell speed and holder outcomes so a serial rugger is flagged when a new coin is pasted.',
+    dataSource: 'Today: parsed recent wallet transactions from Solana public RPC. Full version: Helius indexed creation/swap history plus DexScreener price and liquidity history for past launches.',
+    liveNow: 'A 0–100 reputation heuristic appears in every Wallet scan, based on swap-like sells, distributions, revival after silence, burst activity and emptied-wallet signals — with per-factor evidence.',
+    unlocks: 'The Helius server proxy and indexed history unlock creator linkage across launches. Attribution will stay confidence-labelled; a shared funder alone will never be presented as proof of the same operator.',
+    action: { view: 'wallet', label: 'Open live reputation in Wallet →' },
+  },
+  {
+    id: 'bundle-sniper', number: 2, title: 'Bundle & sniper detection',
+    status: 'partial', statusLabel: 'Partial · launch-burst heuristic live',
+    phase: 'Phase 3 heuristic live → indexed funding tracing next',
+    summary: 'Same-block, same-funder launch buyers and their hidden share of supply.',
+    does: 'Finds wallets that bought in the launch block or first seconds and were funded from one source, then shows their combined supply share as a pattern with transaction evidence.',
+    dataSource: 'Today: earliest mint signatures from Solana public RPC (bounded paging). Full version: Helius parsed transactions around pool creation at slot level, funding-source tracing and holder balances.',
+    liveNow: 'Phase 3 partial: token scans run a launch-burst heuristic over the earliest reachable mint signatures when they cover the launch window — max tx in one slot, tx within 5 slots/10s/60s, failed share. It never names a bundler or claims a bundle share; busy/old tokens whose launch window cannot be reached say so plainly.',
+    unlocks: 'Full bundle detection needs the Helius proxy/indexed history plus launch-transaction decoding and funding-source tracing. Public RPC paging is too slow and rate-limited for busy launches.',
+    action: { view: 'scan', label: 'Open bundle heuristic in Scan →' },
+  },
+  {
+    id: 'fresh-wallet-cluster', number: 3, title: 'Fresh-wallet cluster alarm',
+    status: 'partial', statusLabel: 'Partial · sample cluster check live',
+    phase: 'Phase 3 sample check live → Helius full-holder ages next',
+    summary: 'Many brand-new wallets suddenly holding a large combined share of supply.',
+    does: 'Checks whether top holders are newly created wallets and whether their combined supply share looks like a coordinated setup before those wallets start selling.',
+    dataSource: 'Today: top-6 largest token accounts owner-resolved via public RPC getMultipleAccounts + bounded earliest-signature paging per owner. Full version: Helius owner-resolved top 50–100 holders with wallet ages.',
+    liveNow: 'Phase 3 partial: every token scan owner-resolves a bounded top-6 holder sample, checks each owner wallet age (≤14d = fresh; lower-bound ages never counted fresh), and flags ≥3 fresh holding ≥10% or ≥2 fresh holding ≥20%. Sample-limited and labelled as such; pool vaults can appear.',
+    unlocks: 'Helius unlocks the full version: owner-resolved top 50–100 holders, exact first-activity ages, and vault/program exclusion so the sample limit and pool-vault noise disappear.',
+    action: { view: 'scan', label: 'Open fresh-cluster check in Scan →' },
+  },
+  {
+    id: 'smart-money-overlap', number: 4, title: 'Smart-money overlap',
+    status: 'planned', statusLabel: 'Planned · not built yet',
+    phase: 'Phase 3–4 · detection → live alerts',
+    summary: 'Proven wallets buying while a dev distributes — a signal clash worth alerting.',
+    does: 'Compares recent buyers of a scanned token with wallets that have proven trading records, and flags overlap when smart money accumulates while developer-linked wallets distribute.',
+    dataSource: 'A transparent smart-wallet set derived from historical swap/PnL data through Helius, checked against a token’s recent buyers.',
+    liveNow: 'Not built yet. There is no derived smart-money set and no overlap alert. You can manually watch known trader wallets today, but SOLWATCH does not label them proven smart money.',
+    unlocks: 'Unlocked by indexed swap history and careful PnL derivation in Phase 3, with live overlap alerts in Phase 4. Multi-hop swaps and partial exits must be handled before any win record is trusted.',
+    action: { view: 'wallet', label: 'Watch a known wallet meanwhile →' },
+  },
+  {
+    id: 'liquidity-lock-countdown', number: 5, title: 'Liquidity lock countdown',
+    status: 'partial', statusLabel: 'Partial · liquidity panel live, lock UNKNOWN',
+    phase: 'Phase 3 liquidity panel live → lock decoders + Phase 4 alerts',
+    summary: 'LP unlock date, amount and share of liquidity — alerted before unlock day.',
+    does: 'Identifies liquidity-provider locks for a token pool, shows when locked liquidity can be withdrawn, how much is involved, and warns ahead of the unlock.',
+    dataSource: 'Today: DexScreener pairs (liquidity, market cap, volume, buys/sells, pair age). Lock countdown: LP token, lock-program and pool accounts for Raydium, PumpSwap, Orca and other supported protocols, decoded protocol by protocol through RPC/Helius.',
+    liveNow: 'Phase 3 partial: token scans show a deepened liquidity panel — deepest/total pool liquidity, liquidity/market-cap ratio, pool age, 24h buys-vs-sells imbalance, volume turnover and top pairs. LP lock status is honestly UNKNOWN and no unlock date is claimed; some LP tokens simply sit in a wallet, in which case there may be no unlock date to report.',
+    unlocks: 'The countdown itself needs protocol-specific lock decoders; scheduled 7-day, 24-hour and 1-hour warnings follow with Phase 4 notifications. An unlock date will never be invented.',
+    action: { view: 'scan', label: 'Open liquidity panel in Scan →' },
+  },
+  {
+    id: 'holder-churn', number: 6, title: 'Holder churn velocity',
+    status: 'partial', statusLabel: 'Partial · activity proxy live',
+    phase: 'v1.5 proxy live → Phase 2 holder snapshots',
+    summary: 'How fast holder activity is rotating; fast churn plus dev selling can mean an exit is in progress.',
+    does: 'Measures holder rotation over time. The full version compares holder snapshots so entries, exits and concentration changes are measured directly.',
+    dataSource: 'Today: recent mint signatures from Solana public RPC and DexScreener buy/sell context. Full version: stored holder snapshots built from Helius data.',
+    liveNow: 'Token scans show an activity-pace proxy — mint transactions per hour, failed share and last activity. It is explicitly not a holder-count change.',
+    unlocks: 'True churn is unlocked by Phase 2 owner-resolved holder snapshots stored over time, so the same holders can be compared between scans.',
+    action: { view: 'scan', label: 'Open live churn proxy in Scan →' },
+  },
+  {
+    id: 'cross-chain-dev-watch', number: 7, title: 'Cross-chain dev watch (Solana + BSC)',
+    status: 'live', statusLabel: 'Live · basic cross-chain watch',
+    phase: 'v1.5 live → Phase 3 BSC token/transfer decoding',
+    summary: 'The same dev on Solana and BNB Smart Chain in one watch profile.',
+    does: 'Lets you attach a dev’s BSC address to a Solana wallet watch, so movement on either chain can be checked from one place — useful for projects such as Weiner Doge that exist on both chains.',
+    dataSource: 'Solana public RPC for the Solana wallet; public BSC RPC eth_getBalance and eth_getTransactionCount for BNB balance and outgoing transaction count, with BscScan evidence links.',
+    liveNow: 'Live in Wallet: add the optional BSC address and SOLWATCH shows the live BNB balance, outgoing transaction count and BscScan link, saved with the watchlist entry.',
+    unlocks: 'BSC token holdings and transfer decoding come in Phase 3 with an indexer/API. The Solana↔BSC identity link remains user-asserted because the chains themselves do not prove both addresses belong to the same person.',
+    action: { view: 'wallet', label: 'Open cross-chain watch in Wallet →' },
+  },
+  {
+    id: 'launchpad-graduation', number: 8, title: 'Launchpad graduation watch',
+    status: 'planned', statusLabel: 'Planned · not built yet',
+    phase: 'Phase 3 · launchpad intelligence',
+    summary: 'Bonding-curve progress with dev behaviour scored before migration.',
+    does: 'Tracks launchpad coins approaching bonding-curve completion/graduation and scores the dev wallet’s behaviour before liquidity migrates to a DEX pool.',
+    dataSource: 'Launchpad program accounts or public APIs for curve reserves and progress, SOLWATCH dev-wallet evidence, and DexScreener pool data after migration.',
+    liveNow: 'Not built yet. SOLWATCH does not currently list graduating launchpad coins or show bonding-curve progress.',
+    unlocks: 'Unlocked in Phase 3, starting with the largest launchpad and clearly labelled coverage because each launchpad has its own account layout and API stability.',
+    action: null,
+  },
+  {
+    id: 'dump-replay', number: 9, title: 'Dump replay',
+    status: 'planned', statusLabel: 'Planned · not built yet',
+    phase: 'Phase 5 · reports and backtesting',
+    summary: 'Replay a past rug minute by minute as warnings would have fired.',
+    does: 'Reconstructs a historical token collapse in timestamp order and shows which SOLWATCH warnings would have fired using only information available at each moment.',
+    dataSource: 'Helius historical transactions, point-in-time wallet/liquidity reconstruction and stored alert rules replayed over the timeline.',
+    liveNow: 'Not built yet. There is no historical replay or backtest result to inspect today.',
+    unlocks: 'Unlocked after indexed history and the detection engine exist, in Phase 5. Look-ahead bias must be excluded or the replay would be dishonest.',
+    action: null,
+  },
+  {
+    id: 'ai-analyst', number: 10, title: 'AI Analyst with receipts',
+    status: 'planned', statusLabel: 'Planned · not built yet',
+    phase: 'Phase 5 · after server evidence store',
+    summary: 'Ask why a coin is risky and get answers only from linked on-chain evidence.',
+    does: 'Answers questions such as “Why is this coin risky?” or “What did the dev do in the last hour?” using SOLWATCH’s verified scan, alert and memory evidence, with transaction signatures attached to claims.',
+    dataSource: 'SOLWATCH’s own evidence store plus a language model constrained to cite evidence IDs; no free-form blockchain facts.',
+    liveNow: 'Not built yet. The Watcher, Risk and Memory notes are rule-based shared-memory notes, not an AI analyst you can question.',
+    unlocks: 'Unlocked by the Phase 2 server proxy/evidence store and completed in Phase 5. If evidence is missing, the analyst must say so instead of guessing.',
+    action: null,
+  },
+  {
+    id: 'exposure-guard', number: 11, title: 'Exposure guard',
+    status: 'live', statusLabel: 'Live · risk ranking',
+    phase: 'v1.5 live → Phase 4 live re-ranking',
+    summary: 'Your watched tokens ranked by danger, riskiest position first.',
+    does: 'Ranks watchlist tokens by their last SOLWATCH risk score so the position needing attention is always at the top. Unscanned tokens stay labelled unknown, never assumed safe.',
+    dataSource: 'Watchlist tokens and their last on-device SOLWATCH risk scores. Later: scheduled live re-scans and optional user-entered position sizes, without wallet connection.',
+    liveNow: 'Live now: scanned watchlist tokens are ranked riskiest-first with one-tap re-scan; unscanned tokens are shown as unknown.',
+    unlocks: 'Phase 4 adds live re-scanning and alerts when a token’s danger rank changes. Position-size weighting is not built yet.',
+    action: { view: 'watchlist', label: 'Open Watchlist →' },
+  },
+  {
+    id: 'alert-lead-time-scoreboard', number: 12, title: 'Alert lead-time scoreboard',
+    status: 'planned', statusLabel: 'Planned · not built yet',
+    phase: 'Phase 5 · public track record',
+    summary: 'How early warnings fired versus actual dumps — including misses and false alarms.',
+    does: 'Publishes SOLWATCH’s warning track record: alert time, outcome, lead time, misses and false alarms, using an outcome definition fixed in advance.',
+    dataSource: 'Persistent timestamped alerts plus outcome labelling from DexScreener/Helius price and liquidity history; precision, recall and lead-time calculations.',
+    liveNow: 'Not built yet. Alerts are stored on this device and there is no public scoreboard or verified lead-time claim.',
+    unlocks: 'Unlocked by persistent server-side alert storage and historical outcome labelling in Phase 5. Misses and false alarms must stay on the board; publishing only wins would break the honesty rules.',
+    action: null,
+  },
+];
+
+let selectedRoadmapModule = null;
+function roadmapStatusBadgeClass(status) {
+  return status === 'live' ? 'ok' : status === 'partial' ? 'warning' : 'info';
+}
+function renderRoadmapModules() {
+  const list = document.querySelector('#roadmapList');
+  if (!list) return;
+  list.innerHTML = ROADMAP_MODULES.map((m) => `
+    <li>
+      <button type="button" class="roadmap-item" data-roadmap-module="${esc(m.id)}"
+        aria-expanded="${selectedRoadmapModule === m.id ? 'true' : 'false'}"
+        aria-controls="roadmapDetail">
+        <span class="roadmap-item-main">
+          <strong>${esc(m.title)}</strong>
+          <small>${esc(m.summary)}</small>
+        </span>
+        <span class="badge ${roadmapStatusBadgeClass(m.status)}">${esc(m.statusLabel)}</span>
+        <span class="roadmap-chevron" aria-hidden="true">›</span>
+      </button>
+    </li>`).join('');
+  list.querySelectorAll('[data-roadmap-module]').forEach((button) => {
+    button.addEventListener('click', () => openRoadmapModule(button.dataset.roadmapModule));
+  });
+}
+function openRoadmapModule(id) {
+  const m = ROADMAP_MODULES.find((item) => item.id === id);
+  const detail = document.querySelector('#roadmapDetail');
+  if (!m || !detail) return;
+  selectedRoadmapModule = m.id;
+  renderRoadmapModules();
+  document.querySelector('#roadmapDetailKicker').textContent = `Module ${m.number} of 12`;
+  document.querySelector('#roadmapDetailTitle').textContent = m.title;
+  document.querySelector('#roadmapDetailBadges').innerHTML = `
+    <span class="badge ${roadmapStatusBadgeClass(m.status)}">${esc(m.statusLabel)}</span>
+    <span class="badge info">${esc(m.phase)}</span>`;
+  const honestyTitle = m.status === 'planned' ? 'Not built yet' :
+    m.status === 'partial' ? 'Partially live — read the limit' : 'Live today';
+  document.querySelector('#roadmapDetailBody').innerHTML = `
+    <div class="roadmap-facts">
+      <div class="roadmap-fact wide"><label>What it does</label><p>${esc(m.does)}</p></div>
+      <div class="roadmap-fact"><label>Status</label><p>${esc(m.statusLabel)}</p></div>
+      <div class="roadmap-fact"><label>Phase</label><p>${esc(m.phase)}</p></div>
+      <div class="roadmap-fact wide"><label>Data source</label><p>${esc(m.dataSource)}</p></div>
+      <div class="roadmap-fact wide"><label>${m.status === 'planned' ? 'What exists today' : 'Live today'}</label><p>${esc(m.liveNow)}</p></div>
+      <div class="roadmap-fact wide"><label>${m.status === 'planned' ? 'What unlocks it' : 'What comes next'}</label><p>${esc(m.unlocks)}</p></div>
+    </div>
+    <div class="roadmap-honesty"><strong>${honestyTitle}.</strong>
+      ${m.status === 'planned'
+        ? 'This detail screen is information only — tapping it does not run a hidden feature.'
+        : 'Use the button below to jump to the working feature; anything beyond the live scope above is still planned.'}
+    </div>`;
+  const actions = document.querySelector('#roadmapDetailActions');
+  actions.innerHTML = m.action
+    ? `<button type="button" class="btn primary" data-roadmap-action="${esc(m.action.view)}">${esc(m.action.label)}</button>
+       <button type="button" class="btn ghost" data-roadmap-close>Back to all 12 modules</button>`
+    : `<button type="button" class="btn ghost" data-roadmap-close>Back to all 12 modules</button>`;
+  const actionButton = actions.querySelector('[data-roadmap-action]');
+  if (actionButton) actionButton.addEventListener('click', () => showView(actionButton.dataset.roadmapAction));
+  actions.querySelector('[data-roadmap-close]').addEventListener('click', closeRoadmapModule);
+  detail.hidden = false;
+  detail.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  document.querySelector('#roadmapDetailTitle').focus({ preventScroll: true });
+}
+function closeRoadmapModule() {
+  const detail = document.querySelector('#roadmapDetail');
+  if (detail) detail.hidden = true;
+  const selected = selectedRoadmapModule;
+  selectedRoadmapModule = null;
+  renderRoadmapModules();
+  const button = selected && document.querySelector(`[data-roadmap-module="${selected}"]`);
+  if (button) {
+    button.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    button.focus({ preventScroll: true });
+  }
+}
+
+
+/* ============================ app navigation =========================== */
+/* Differentiated app sections: one interface at a time, hash-routed so
+   back button and deep links (#scan, #wallet…) work. */
+const VIEWS = ['home', 'market', 'scan', 'wallet', 'watchlist', 'alerts'];
+let currentView = 'home';
+function showView(name, opts) {
+  opts = opts || {};
+  if (!VIEWS.includes(name)) name = 'home';
+  currentView = name;
+  document.querySelectorAll('.view').forEach((v) => { v.hidden = v.dataset.view !== name; });
+  document.querySelectorAll('.tab-btn[data-view-link]').forEach((b) => {
+    const active = b.dataset.viewLink === name;
+    b.classList.toggle('active', active);
+    b.setAttribute('aria-selected', active ? 'true' : 'false');
+  });
+  if (opts.updateHash !== false && location.hash !== '#' + name) {
+    history.pushState(null, '', '#' + name);
+  }
+  if (name === 'market' && typeof marketData !== 'undefined' && marketData.length) {
+    renderMarket(($('#marketSearch') || {}).value || '');
+  }
+  window.scrollTo({ top: 0 });
+}
+function viewFromHash() {
+  const name = (location.hash || '').replace('#', '');
+  return VIEWS.includes(name) ? name : 'home';
+}
+if (typeof window !== 'undefined') {
+  window.addEventListener('hashchange', () => {
+    const name = viewFromHash();
+    if (name !== currentView) showView(name, { updateHash: false });
+  });
+}
+
+/* ================================ init ================================== */
+if (typeof document !== 'undefined') document.addEventListener('DOMContentLoaded', () => {
+  const tick = () => { $('#clock').textContent = new Date().toLocaleString('en-GB',
+    { weekday: 'short', hour: '2-digit', minute: '2-digit' }); };
+  tick(); setInterval(tick, 30000);
+  document.querySelectorAll('[data-view-link]').forEach((b) =>
+    b.addEventListener('click', () => showView(b.dataset.viewLink)));
+  if (!location.hash) history.replaceState(null, '', '#home');
+  showView(viewFromHash(), { updateHash: false });
+  $('#statScans').textContent = MemoryStore.scanCount();
+  renderAlerts(); renderNotes(); renderWatchlist(); renderCoordinated(); renderRoadmapModules();
+  $('#roadmapDetailClose').addEventListener('click', closeRoadmapModule);
+  loadMarket();
+
+  $('#tokenForm').addEventListener('submit', (e) => { e.preventDefault(); scanToken($('#mintInput').value); });
+  document.querySelectorAll('[data-mint]').forEach((b) => b.addEventListener('click', () => {
+    $('#mintInput').value = b.dataset.mint; scanToken(b.dataset.mint);
+  }));
+  $('#walletForm').addEventListener('submit', (e) => {
+    e.preventDefault(); scanWallet($('#walletInput').value, $('#walletLabel').value, $('#bscInput').value);
+  });
+  $('#noteForm').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const v = $('#noteInput').value.trim();
+    if (v) { MemoryStore.addNote('Trader (you)', v, null); $('#noteInput').value = ''; }
+  });
+  $('#clearAlerts').addEventListener('click', () => { Alerts.write([]); renderAlerts(); });
+  $('#marketSearch').addEventListener('input', (e) => renderMarket(e.target.value));
+  $('#marketRefresh').addEventListener('click', loadMarket);
+});
+
+/* Unit-test exports (ignored in browser). */
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = { isValidSolanaAddress, isValidBscAddress, weiHexToBnb,
+    churnProxy, devReputation, rankExposure, classifyTx, activityScore, computeTokenRisk,
+    instructionEvidence, extractTxActors, creatorCandidates, coordinatedActivity, DEX_PROGRAMS,
+    freshWalletCluster, bundleHeuristic, liquidityAnalysis, FRESH_WALLET_DAYS,
+    ROADMAP_MODULES };
+}
+
+/* ---------- PWA: service worker + install prompt ---------- */
+if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('sw.js').catch(() => { /* file:// or unsupported — app still works */ });
+  });
+}
+(function installPrompt() {
+  if (typeof window === 'undefined') return;
+  const btn = document.getElementById('installBtn');
+  if (!btn) return;
+  let deferred = null;
+  const standalone = window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone;
+  if (standalone) return; // already installed
+  window.addEventListener('beforeinstallprompt', (e) => {
+    e.preventDefault();
+    deferred = e;
+    btn.hidden = false;
+  });
+  btn.addEventListener('click', async () => {
+    if (!deferred) return;
+    deferred.prompt();
+    const choice = await deferred.userChoice.catch(() => null);
+    if (choice && choice.outcome === 'accepted') btn.hidden = true;
+    deferred = null;
+  });
+  window.addEventListener('appinstalled', () => { btn.hidden = true; deferred = null; });
+  // iOS Safari has no beforeinstallprompt: show manual hint once.
+  const isIos = /iphone|ipad|ipod/i.test(navigator.userAgent);
+  if (isIos && !standalone) {
+    btn.hidden = false;
+    btn.textContent = '⬇ Install: Share → Add to Home Screen';
+    btn.addEventListener('click', () => alert('In Safari: tap Share, then "Add to Home Screen" to install SOLWATCH.'));
+  }
+})();
