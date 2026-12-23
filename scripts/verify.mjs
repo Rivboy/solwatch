@@ -62,7 +62,9 @@ const bal = await rpc('getBalance', [busy]);
 console.log(`getBalance lamports=${Number(bal.value)}`);
 await sleep(700);
 const wsigs = await rpc('getSignaturesForAddress', [busy, { limit: 3 }]);
-console.log(`signatures=${Number(wsigs.length)} latest=${encodeURIComponent(String(wsigs[0]?.signature ?? 'none'))}`);
+// Signature value itself is not logged: it is RPC-supplied text, and the
+// shape check only needs to know one came back (avoids log injection).
+console.log(`signatures=${Number(wsigs.length)} latestPresent=${Boolean(wsigs[0]?.signature)}`);
 if (wsigs[0]) {
   await sleep(700);
   const tx = await rpc('getTransaction', [wsigs[0].signature, { encoding: 'jsonParsed', maxSupportedTransactionVersion: 0 }]);
