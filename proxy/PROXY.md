@@ -206,21 +206,21 @@ but transactions beyond the 8-signature window are not claimed checked.
 2. ✅ Done 23 Dec 2026: real namespace id substituted in
    `proxy/wrangler.toml` (template with placeholder kept in
    `proxy/wrangler.toml.example`).
-3. Divine creates the bot: Telegram → @BotFather → `/newbot` → name +
-   username ending in `bot`. BotFather replies with the token —
-   Divine keeps it private, never pastes it in chat.
+3. ✅ Done 23 Dec 2026: Divine created `@Solwatch_alert_bot` via
+   BotFather. Token stays private, never pasted in chat.
 4. Divine pastes secrets in Cloudflare (Workers → solwatch-proxy →
    Settings → Variables and Secrets): `TELEGRAM_BOT_TOKEN` = BotFather
    token; `TELEGRAM_WEBHOOK_SECRET` = a long random string he invents
    (letters/digits/`_-`, 1–256 chars).
-5. Set `TELEGRAM_BOT_USERNAME` in app.js to the bot username (no @).
+5. ✅ `TELEGRAM_BOT_USERNAME = 'Solwatch_alert_bot'` set in app.js.
 6. Push (app + proxy files). Verify `GET /watch/health` from the app
    origin returns `configured:true` and the panel enables.
-7. Set the webhook (token in the URL path, secret in the JSON body —
-   run it himself / via a tool that does not log the URL):
-   `POST https://api.telegram.org/bot<TOKEN>/setWebhook` with
-   `{"url":"https://solwatch-proxy.divboy542.workers.dev/telegram/webhook","secret_token":"<TELEGRAM_WEBHOOK_SECRET>","allowed_updates":["message"]}`.
-   Then `getWebhookInfo` should show the URL with no last error.
+7. Set the webhook via the Worker's self-setup route (origin-allowlisted,
+   rate-limited, idempotent — target URL and secret come only from env,
+   so the bot token never leaves Cloudflare):
+   `POST https://solwatch-proxy.divboy542.workers.dev/watch/setup-webhook`
+   with `Origin: https://solwatch.pages.dev`. Response is sanitized
+   (`ok`, webhook URL, pending count, hasLastError — no secret values).
 8. End-to-end test: message the bot `/start` → enter the code in
    SOLWATCH Watchlist → register a test wallet → confirm registration
    reply → wait for / trigger a wallet move (or temporarily register a

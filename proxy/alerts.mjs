@@ -503,6 +503,35 @@ export function createAlertsBackend(deps = {}) {
     return body ? body.result : null;
   }
 
+  /* Self-register the Telegram webhook using only env secrets, so the
+     bot token never has to leave Cloudflare (no token-in-URL setup call
+     from a browser or chat). The target URL is fixed to this Worker's
+     own /telegram/webhook route and the secret comes from env, so
+     triggering this is idempotent and cannot point the bot elsewhere. */
+  async function setupWebhook(env, webhookUrl) {
+    if (!env || !env.TELEGRAM_BOT_TOKEN || !env.TELEGRAM_WEBHOOK_SECRET) {
+      return { ok: false, status: 503, error: 'backend not configured' };
+    }
+    const api = 'https://api.telegram.org/bot' + env.TELEGRAM_BOT_TOKEN;
+    const setRes = await fetchImpl(api + '/setWebhook', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: webhookUrl,
+        secret_token: env.TELEGRAM_WEBHOOK_SECRET,
+        allowed_updates: ['message'] }) });
+    const setBody = await setRes.json().catch(() => null);
+    if (!setRes.ok || !setBody || setBody.ok !== true) {
+      return { ok: false, status: 502,
+        error: 'telegram setWebhook rejected (HTTP ' + setRes.status + ')' };
+    }
+    const infoRes = await fetchImpl(api + '/getWebhookInfo');
+    const infoBody = await infoRes.json().catch(() => null);
+    const info = infoBody && infoBody.ok === true ? infoBody.result : null;
+    return { ok: true, status: 200, webhookUrl,
+      pendingUpdateCount: info && Number.isFinite(info.pending_update_count)
+        ? info.pending_update_count : null,
+      hasLastError: Boolean(info && info.last_error_date) };
+  }
+
   function health(env) {
     return { ok: true, configured: backendConfigured(env),
       kv: Boolean(env && env.SOLWATCH_KV),
@@ -914,5 +943,5 @@ export function createAlertsBackend(deps = {}) {
   }
 
   return { health, handleWebhook, handleWatchApi, runPollCycle,
-    issuePairCode, claimPairCode };
+    issuePairCode, claimPairCode, setupWebhook };
 }
