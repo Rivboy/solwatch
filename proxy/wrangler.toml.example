@@ -1,12 +1,25 @@
-# Copy to wrangler.toml (gitignored) and fill in. NO secrets in this file —
-# set the key with: wrangler secret put HELIUS_API_KEY
-name = "solwatch-helius-proxy"
+# Template for proxy/wrangler.toml (which is committed — it holds no
+# secrets, only the Worker name, cron trigger and KV binding).
+# Secrets are set in the Cloudflare dashboard (or `wrangler secret put`):
+# HELIUS_API_KEY, MEKO_API_KEY, TELEGRAM_BOT_TOKEN,
+# TELEGRAM_WEBHOOK_SECRET. Never put a secret value in this file.
+#
+# ⚠ Replace REPLACE_WITH_KV_NAMESPACE_ID with the real Workers KV
+# namespace id before deploy; the placeholder deploy fails on purpose.
+name = "solwatch-proxy"
 main = "worker.js"
 compatibility_date = "2026-12-01"
+workers_dev = true
 
-# Route on the same domain as the PWA (same-origin, no CORS):
-# routes = [{ pattern = "solwatch.example.com/api/helius", custom_domain = false }]
+# Phase 8 polling backend: about every 2 minutes, never "instant".
+[triggers]
+crons = ["*/2 * * * *"]
+
+[[kv_namespaces]]
+binding = "SOLWATCH_KV"
+id = "REPLACE_WITH_KV_NAMESPACE_ID"
 
 [vars]
-# Comma-separated origins allowed to call the proxy:
-ALLOWED_ORIGINS = "https://solwatch.example.com"
+# Comma-separated extra origins allowed to call the proxy/watch API.
+# https://solwatch.pages.dev is always allowed in worker.js.
+ALLOWED_ORIGINS = ""
