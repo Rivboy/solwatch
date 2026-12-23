@@ -88,6 +88,24 @@ graph discovery, Telegram alerts and historical backtesting.
   pattern, not proof of one operator.
 - Module statuses unchanged: **3 live, 9 partial, 0 planned**. Tests 187/187.
 
+## v2.1 (23 Dec 2026 — dev history + launchpad truth)
+- **Dev launch history (#1):** Helius DAS creator/authority lookups through
+  the SOLWATCH proxy (allowlist gained exactly those two read-only methods),
+  latest 20 assets per lookup, fungible launches classified still trading /
+  illiquid / no pair found from DexScreener batch data — "no pair found" is
+  never called a rug. Folds into the caution score only with ≥3 checked
+  launches; bounded parsed-transaction fallback labelled if DAS is down.
+- **Launchpad truth (#8):** RugCheck + DexScreener + GeckoTerminal token
+  pools + Pump.fun API attempt; bonding-curve % only if Pump.fun reports it
+  (it refused 404/530 when tested), otherwise UNKNOWN. PumpSwap = graduated.
+- **Early-buyer window (#2):** young tokens inside strict bounds only
+  (first tx reached, ≤300 signatures, ≤14d old, earliest 20 txs parsed);
+  signer buy evidence, concentration/clustering, old/busy refused honestly.
+- **Scoreboard auto-outcomes (#12):** Live Watch alerts record price/risk/
+  liquidity; judged caught / possible false alarm (kept) / unresolved
+  (never a win) against later scans.
+- Module statuses unchanged: **3 live, 9 partial, 0 planned**. Tests 240/240.
+
 ## Honest limitations
 - Public RPC rate-limits largest-holder calls from some IPs → labelled unavailability,
   reduced confidence (Helius in Phase 2 fixes this)
@@ -100,6 +118,12 @@ graph discovery, Telegram alerts and historical backtesting.
   (feedback sent) — local-cache only until verified live, never claimed early
 - Insider-network edges depend on RugCheck's undocumented shape (UNKNOWN if
   unrecognised); replay prices cover last 48 hourly candles, older = UNKNOWN
+- Launch history is a bounded DAS sample (latest 20 assets per creator/
+  authority lookup; older/other-wallet launches may not appear) and needs
+  the proxy Worker redeployed with the DAS allowlist — until then the app
+  labels DAS unavailable and runs the bounded parsed-tx fallback
+- Early-buyer analysis refuses old/busy tokens by design; launchpad curve %
+  stays UNKNOWN while Pump.fun's API refuses requests
 
 ## Demo script (<3 min — primary cut)
 Record on phone, portrait, real live data. Voiceover throughout + music, verify audio before sending.

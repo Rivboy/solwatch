@@ -132,6 +132,66 @@ Shipped now, on real public data only:
   buy-vs-sell/fee-only, creator candidates, coordinated clusters) +
   `node scripts/test-v15.mjs` (23 checks).
 
+## Phase 7 additions (23 Dec 2026 — dev history + launchpad truth, v2.1)
+
+Still **3 live, 9 partial, 0 planned** — this phase deepens four partial
+modules with bounded, labelled evidence rather than relabelling them:
+
+- **#1 Dev launch history:** module #1 (and a button on every wallet scan)
+  runs Helius DAS `getAssetsByCreator` + `getAssetsByAuthority` through
+  the SOLWATCH proxy — the proxy allowlist gained exactly those two
+  read-only DAS methods, same origin/rate-limit/body protections, no
+  owner/search enumeration exposed (see `proxy/PROXY.md`). Latest 20
+  assets per lookup, merged/deduped, fungible launches DexScreener-
+  checked in one batch call and classified **still trading** (≥$10k
+  deepest-pool liquidity) / **illiquid** / **no pair found** with
+  liquidity, price, pair count, oldest-pool age and evidence links.
+  "No pair found" is never called a rug. The history folds into the
+  reputation caution score as a max-20 factor **only with ≥3 checked
+  launches** (smaller samples score 0 and say why — one dead coin must
+  not brand a wallet). Sample bounds are stated on screen: older
+  launches and assets not listing the wallet as creator/authority may
+  not appear. If DAS is unavailable (e.g. Worker not yet redeployed),
+  a bounded fallback parses the latest 20 of 100 listed signatures for
+  `initializeMint` instructions naming the wallet — and labels itself.
+  Live check 23 Dec: the deployed proxy still returned 403
+  "Method not allowed" for DAS before this allowlist change, so DAS
+  goes live only when the Worker redeploys from the repo; the fallback
+  covers the gap honestly.
+- **#8 Launchpad graduation truth:** staging now combines RugCheck
+  launchpad/deploy fields, DexScreener pool types, **GeckoTerminal
+  token pools** (public API, verified live 23 Dec: 20 pools each for
+  BONK/POPCAT with dex, reserve USD and pool creation time) and one
+  Pump.fun API attempt for pump-evidenced tokens. Pump.fun refused
+  (404 on v3, 530 on the old host — tested 23 Dec incl. a known pump
+  mint), so **bonding-curve % shows only if Pump.fun itself returns a
+  progress number**; otherwise it reads UNKNOWN, never estimated from
+  reserves. PumpSwap pools count as graduated AMM. Cards show pool
+  counts per source (pages overlap — not a union), deepest
+  GeckoTerminal reserve, oldest pool age, multi-pool flag.
+- **#2 Early-buyer sniper window (young tokens only):** the bundle
+  module now analyses earliest buyers **only inside strict bounds** —
+  first transaction reached by paging, ≤300 total mint signatures,
+  first tx ≤14d old, earliest 20 transactions parsed. Buy evidence is
+  signer-only (mint balance up while SOL/other token fell), which keeps
+  pool vaults out of the buyer set. Output: buyer count, top-1/top-5
+  share of early buy amount, max buys in one slot, 60s clustering,
+  still-top-holder overlap, per-buyer evidence + Watch buttons.
+  Old/busy tokens are refused with the bound stated — never
+  extrapolated. Pattern only; no bundler named.
+- **#12 Scoreboard auto-outcomes:** Live Watch token alerts now record
+  price/risk/liquidity at alert time. The scoreboard judges each alert
+  against later on-device scans: **caught** (later risk ≥60, price
+  ≤−30%, or liquidity ≤−50%), **possible false alarm** (later risk <40
+  without collapse — kept on the board), or **unresolved** (incl.
+  still-elevated — never counted as a win), with lead times.
+- Housekeeping: service-worker shell cache v11, version label v2.1.
+  Tests: `node scripts/test-phase7.mjs` (50 checks: DAS parsing/merge,
+  outcome classification, reputation factor, fallback extraction,
+  GeckoTerminal pool parsing, launchpad staging incl. PumpSwap and
+  curve-% honesty, early-buyer bounds/concentration/pool-vault
+  exclusion, scoreboard judging, proxy allowlist). Full suite 240/240.
+
 ## Phase 6 additions (23 Dec 2026 — live watch, v2.0)
 
 Still **3 live, 9 partial, 0 planned** — Live Watch is a core feature on top
