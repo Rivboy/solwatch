@@ -49,7 +49,7 @@ with no fake data anywhere.
   critical alert — the dormant-rich-dev signal.
 - Last 6 transactions classified from `getTransaction` (jsonParsed) balance deltas:
   swap-like / transfer out / receive (possible buy) / SOL move / other, each with evidence.
-- Optional label (e.g. "Weiner Doge dev") carried into alerts, notes and the watchlist.
+- Optional label (e.g. "watched dev wallet") carried into alerts, notes and the watchlist.
 
 ### Alerts feed (Module H, in-app)
 Generated only from real scan findings: authority not revoked, extreme concentration,
@@ -73,7 +73,8 @@ Fallback: last good board, labelled with its age; never silently faked.
 
 ### Watchlist
 Every scanned token/wallet is pinned on-device for one-tap re-scan and change comparison.
-Seeded default: Weiner Doge dev (`2VFTHUvxpyBy1kbrygMresuqgTDV6LMX9Q9cYXqD7kCF`).
+No seeded dev wallet ships with the app — the watchlist starts empty and users add
+their own addresses. The only sample offered is the public BONK token mint.
 
 ## v1.5 additions (23 Dec 2026 — all 12 roadmap modules approved)
 
@@ -115,8 +116,8 @@ Shipped now, on real public data only:
   add/remove (liquidity instruction evidence, labelled not-confirmed-withdrawal), receive /
   possible buy, SOL move, failed, other. Every classification shows confidence + evidence
   + instruction types. Buys no longer count as sell evidence in reputation/alerts.
-  Live check 23 Dec on Weiner Doge dev's last txs: transfer-out (400 of a token, not a
-  sale), small USDC receive, other interaction — no false sell.
+  Live check 23 Dec on a watched dev wallet's recent txs: a transfer-out (not a
+  sale), a small receive, and another interaction — no false sell.
 - **Coordinated-activity check (Alerts tab):** same-hour sell/transfer overlap across
   watchlist wallets scanned in the last 7 days, from shared-memory classified-event
   timestamps saved on each wallet scan. Clusters show wallets, kinds, window and tx

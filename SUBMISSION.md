@@ -69,7 +69,7 @@ Record on phone, portrait, real live data. Voiceover throughout + music, verify 
    they weren't watching. This is SOLWATCH."
 2. (0:15–0:55) Scan tab: paste BONK mint live. Authorities revoked, supply, liquidity,
    risk score — tap a factor, show its evidence and Solscan link. "Every number traceable."
-3. (0:55–1:35) Wallet tab: scan the Weiner Doge dev. Balance, activity, reputation panel,
+3. (0:55–1:35) Wallet tab: scan a watched dev wallet (generic example). Balance, activity, reputation panel,
    classified transactions — point at a transfer labelled NOT a sale. "We never fake a sell."
 4. (1:35–2:10) Alerts tab: revival/coordinated alerts + Watcher/Risk/Memory agents.
    Re-scan same wallet; Memory reports what changed since last scan.

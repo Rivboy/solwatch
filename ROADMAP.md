@@ -77,8 +77,8 @@ proxy + indexed history · **Phase 3** = detection engine / protocol decoders ·
 - **Phase:** v1.5 proxy → Phase 2 real snapshots.
 
 ## 7. Cross-chain dev watch (Solana + BSC)
-- **Idea:** The same dev on Solana and BNB Smart Chain in one profile (e.g. Weiner Doge exists
-  on both). He moves on either chain, you know.
+- **Idea:** The same dev on Solana and BNB Smart Chain in one profile (some devs are
+  active on both). They move on either chain, you know.
 - **Data source:** Public BSC RPC (`eth_getBalance`, `eth_getTransactionCount`) today;
   BscScan links for evidence. Token holdings/transfers on BSC need an indexer (BscScan API key
   or similar) — later.

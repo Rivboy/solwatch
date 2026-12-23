@@ -510,10 +510,20 @@ function liquidityAnalysis(dex, nowSec) {
 }
 
 /* ============================== RPC client ==============================
-   Official public endpoint only (no keys). Requests are queued sequentially
-   with backoff on 429/5xx because the public RPC rate-limits heavy calls
-   such as getTokenLargestAccounts. Results cached 60s in memory. */
-const RPC_URL = 'https://api.mainnet-beta.solana.com';
+   Primary: SOLWATCH Helius proxy (key stays server-side). Fallback: public
+   RPCs when proxy is not configured / errors. Source labelled honestly in
+   the header pill. Requests queued sequentially; results cached 60s. */
+const RPC_ENDPOINTS = [
+  { url: 'https://solwatch-proxy.divboy542.workers.dev', label: 'Helius proxy' },
+  { url: 'https://api.mainnet-beta.solana.com', label: 'public RPC' },
+  { url: 'https://solana-rpc.publicnode.com', label: 'public RPC (publicnode)' },
+];
+let rpcSourceLabel = 'Helius proxy · public fallback';
+function setRpcSource(label){
+  rpcSourceLabel = label;
+  const el = document.getElementById('rpcSource');
+  if (el) el.innerHTML = '<span class="dot"></span> Mainnet-beta · ' + label;
+}
 const rpcCache = new Map();
 let rpcQueue = Promise.resolve();
 
@@ -523,25 +533,34 @@ function rpc(method, params, { cacheMs = 60000 } = {}) {
   if (hit && Date.now() - hit.at < cacheMs) return Promise.resolve(hit.value);
   const run = async () => {
     let lastErr;
-    for (let attempt = 0; attempt < 4; attempt++) {
-      try {
-        const res = await fetch(RPC_URL, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
-        });
-        if (res.status === 429 || res.status >= 500) {
-          lastErr = new Error('RPC rate-limited (HTTP ' + res.status + ')');
-          await sleep(900 * Math.pow(2, attempt));
-          continue;
+    for (const ep of RPC_ENDPOINTS) {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          const res = await fetch(ep.url, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+          });
+          if (res.status === 429 || res.status >= 500) {
+            lastErr = new Error('RPC rate-limited (HTTP ' + res.status + ') via ' + ep.label);
+            await sleep(700 * Math.pow(2, attempt));
+            continue;
+          }
+          const json = await res.json();
+          if (json.error) {
+            const msg = json.error.message || 'error';
+            lastErr = new Error('RPC ' + method + ': ' + msg);
+            // Proxy not configured / method blocked / forbidden -> try next endpoint
+            if (/not configured|not allowed|forbidden|access/i.test(msg) || res.status === 403) break;
+            throw lastErr;
+          }
+          setRpcSource(ep.label);
+          rpcCache.set(key, { at: Date.now(), value: json.result });
+          return json.result;
+        } catch (e) {
+          lastErr = e;
+          if (attempt < 1) await sleep(600);
         }
-        const json = await res.json();
-        if (json.error) throw new Error('RPC ' + method + ': ' + (json.error.message || 'error'));
-        rpcCache.set(key, { at: Date.now(), value: json.result });
-        return json.result;
-      } catch (e) {
-        lastErr = e;
-        if (attempt < 3) await sleep(700 * Math.pow(2, attempt));
       }
     }
     throw lastErr || new Error('RPC request failed: ' + method);
@@ -656,29 +675,15 @@ function renderNotes() {
 }
 
 /* =============================== watchlist ============================== */
-/* Seeded default: Divine's tracked dev. Shown on load for one-tap scan —
-   never auto-fetched. Removing it sticks (dismissal is remembered). */
-const DEFAULT_WATCHLIST = [
-  { kind: 'wallet', address: '2VFTHUvxpyBy1kbrygMresuqgTDV6LMX9Q9cYXqD7kCF', label: 'Weiner Doge dev', seeded: true },
-];
+/* Generic empty watchlist for the public site: no personal wallet.
+   The only sample offered is the public BONK token mint. */
+const SAMPLE_BONK_MINT = 'DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263';
 const Watchlist = {
   KEY: 'solwatch.watchlist.v1',
-  DISMISSED_KEY: 'solwatch.watchlist.dismissed.v1',
   stored() { try { return JSON.parse(localStorage.getItem(this.KEY)) || []; } catch { return []; } },
-  dismissed() { try { return JSON.parse(localStorage.getItem(this.DISMISSED_KEY)) || []; } catch { return []; } },
-  read() {
-    const w = this.stored();
-    const gone = new Set(this.dismissed());
-    const seeds = DEFAULT_WATCHLIST.filter(
-      (d) => !gone.has(d.address) && !w.some((x) => x.address === d.address));
-    return [...seeds, ...w];
-  },
+  read() { return this.stored(); },
   write(w) { try { localStorage.setItem(this.KEY, JSON.stringify(w)); } catch { /* ignore */ } },
   add(kind, address, label, bscAddress) {
-    try {
-      localStorage.setItem(this.DISMISSED_KEY,
-        JSON.stringify(this.dismissed().filter((a) => a !== address)));
-    } catch { /* ignore */ }
     const prev = this.stored().find((x) => x.address === address);
     const w = this.stored().filter((x) => x.address !== address);
     w.unshift({ kind, address, label: label || '',
@@ -687,12 +692,6 @@ const Watchlist = {
     renderWatchlist();
   },
   remove(address) {
-    if (DEFAULT_WATCHLIST.some((d) => d.address === address)) {
-      try {
-        localStorage.setItem(this.DISMISSED_KEY,
-          JSON.stringify([...new Set([...this.dismissed(), address])]));
-      } catch { /* ignore */ }
-    }
     this.write(this.stored().filter((x) => x.address !== address));
     renderWatchlist();
   },
@@ -707,13 +706,20 @@ function renderWatchlist() {
         <span class="addr">${esc(x.address)}</span>
         ${x.bscAddress ? `<br><span class="addr">BSC: ${esc(x.bscAddress)}</span>` : ''}</div>
         <div class="actions" style="margin:0">
-          <button class="btn ghost" data-rescan="${esc(x.kind)}" data-addr="${esc(x.address)}" data-label="${esc(x.label)}" data-bsc="${esc(x.bscAddress || '')}">${x.seeded ? '◎ Scan' : '↻ Re-scan'}</button>
+          <button class="btn ghost" data-rescan="${esc(x.kind)}" data-addr="${esc(x.address)}" data-label="${esc(x.label)}" data-bsc="${esc(x.bscAddress || '')}">↻ Re-scan</button>
           <a class="btn ghost" href="${esc(solscanAccount(x.address))}" target="_blank" rel="noopener">Solscan ↗</a>
           <button class="btn ghost" data-unwatch="${esc(x.address)}">Remove</button>
         </div></div>`).join('')
-    : '<div class="empty">Tokens and wallets you scan are pinned here for one-tap re-scan.</div>';
+    : `<div class="empty">Your watchlist is empty. Tokens and wallets you scan are pinned here for one-tap re-scan.<br>
+        <button class="btn ghost" data-sample-bonk="${SAMPLE_BONK_MINT}">Try sample: BONK token</button></div>`;
   document.querySelectorAll('[data-unwatch]').forEach((b) =>
     b.addEventListener('click', () => Watchlist.remove(b.dataset.unwatch)));
+  document.querySelectorAll('[data-sample-bonk]').forEach((b) =>
+    b.addEventListener('click', () => {
+      $('#mintInput').value = b.dataset.sampleBonk;
+      showView('scan');
+      scanToken(b.dataset.sampleBonk);
+    }));
   document.querySelectorAll('[data-rescan]').forEach((b) =>
     b.addEventListener('click', () => {
       if (b.dataset.rescan === 'token') { $('#mintInput').value = b.dataset.addr; showView('scan'); scanToken(b.dataset.addr); }
@@ -764,7 +770,7 @@ function renderCoordinated() {
     </div>`).join('')
     : `<div class="empty">${result.available
         ? 'No coordinated cluster in the stored event windows.'
-        : 'Scan at least 2 watchlist wallets (e.g. Weiner Doge dev + a creator candidate) and this check runs automatically.'}</div>`);
+        : 'Scan at least 2 watchlist wallets (e.g. a watched dev + a creator candidate) and this check runs automatically.'}</div>`);
   return result;
 }
 
@@ -1735,7 +1741,7 @@ const ROADMAP_MODULES = [
     status: 'live', statusLabel: 'Live · basic cross-chain watch',
     phase: 'v1.5 live → Phase 3 BSC token/transfer decoding',
     summary: 'The same dev on Solana and BNB Smart Chain in one watch profile.',
-    does: 'Lets you attach a dev’s BSC address to a Solana wallet watch, so movement on either chain can be checked from one place — useful for projects such as Weiner Doge that exist on both chains.',
+    does: 'Lets you attach a dev’s BSC address to a Solana wallet watch, so movement on either chain can be checked from one place — useful for projects that exist on both chains.',
     dataSource: 'Solana public RPC for the Solana wallet; public BSC RPC eth_getBalance and eth_getTransactionCount for BNB balance and outgoing transaction count, with BscScan evidence links.',
     liveNow: 'Live in Wallet: add the optional BSC address and SOLWATCH shows the live BNB balance, outgoing transaction count and BscScan link, saved with the watchlist entry.',
     unlocks: 'BSC token holdings and transfer decoding come in Phase 3 with an indexer/API. The Solana↔BSC identity link remains user-asserted because the chains themselves do not prove both addresses belong to the same person.',
