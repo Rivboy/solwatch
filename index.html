@@ -51,10 +51,10 @@
     liquidity, recent activity and exit-preparation signals from live on-chain data. Every metric links to its evidence.
     A transfer is never labelled a sale without swap evidence. No fake data, ever.</p>
     <div class="hero-stats" id="heroStats">
-      <div class="stat"><span id="statScans">0</span><label>scans this device</label></div>
-      <div class="stat"><span id="statWatch">0</span><label>on watchlist</label></div>
-      <div class="stat"><span id="statAlerts">0</span><label>alerts generated</label></div>
-      <div class="stat"><span id="statMarket">—</span><label>market breadth (30)</label></div>
+      <div class="stat"><span id="statScans">0</span><span class="stat-label">scans this device</span></div>
+      <div class="stat"><span id="statWatch">0</span><span class="stat-label">on watchlist</span></div>
+      <div class="stat"><span id="statAlerts">0</span><span class="stat-label">alerts generated</span></div>
+      <div class="stat"><span id="statMarket">—</span><span class="stat-label">market breadth (30)</span></div>
     </div>
     <div class="quick-actions">
       <button class="btn primary" data-view-link="scan">🔎 Scan a token</button>
@@ -146,8 +146,10 @@
       <label class="sr" for="walletInput">Wallet address</label>
       <input id="walletInput" type="text" spellcheck="false" autocomplete="off"
              placeholder="Paste wallet address to monitor">
+      <label class="sr" for="walletLabel">Wallet label (optional)</label>
       <input id="walletLabel" type="text" spellcheck="false" autocomplete="off" class="label-input"
              placeholder="Label (optional) e.g. watched dev wallet">
+      <label class="sr" for="bscInput">BSC address (optional, cross-chain watch)</label>
       <input id="bscInput" type="text" spellcheck="false" autocomplete="off"
              placeholder="BSC address (optional, cross-chain watch) 0x…">
       <button type="submit" class="btn primary" id="walletBtn">Watch wallet</button>
@@ -210,7 +212,7 @@
       <div class="roadmap-detail-head">
         <div>
           <span class="tag" id="roadmapDetailKicker">Module detail</span>
-          <h3 id="roadmapDetailTitle" tabindex="-1"></h3>
+          <h3 id="roadmapDetailTitle" tabindex="-1">Module detail</h3>
         </div>
         <button class="btn ghost" type="button" id="roadmapDetailClose">✕ Close</button>
       </div>

@@ -25,25 +25,37 @@ const solscanTx = (s) => 'https://solscan.io/tx/' + encodeURIComponent(s);
 const solscanToken = (a) => 'https://solscan.io/token/' + encodeURIComponent(a);
 const bscscanAccount = (a) => 'https://bscscan.com/address/' + encodeURIComponent(a);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// Floating async UI actions: scan/module functions already show their own
+// errors in-page; this catches anything escaping them so it is logged
+// honestly instead of becoming an unhandled rejection.
+function logAsyncError(context) {
+  return (e) => console.error('SOLWATCH ' + context + ' failed:', e);
+}
 
 function fmtNum(n, digits = 2) {
-  if (n === null || n === undefined || !isFinite(n)) return '—';
-  if (Math.abs(n) >= 1e12) return (n / 1e12).toFixed(digits) + 'T';
-  if (Math.abs(n) >= 1e9) return (n / 1e9).toFixed(digits) + 'B';
-  if (Math.abs(n) >= 1e6) return (n / 1e6).toFixed(digits) + 'M';
-  if (Math.abs(n) >= 1e3) return (n / 1e3).toFixed(digits) + 'K';
-  if (Math.abs(n) >= 1) return n.toLocaleString('en-US', { maximumFractionDigits: digits });
-  if (n === 0) return '0';
-  return n.toPrecision(3);
+  if (n === null || n === undefined) return '—';
+  const num = Number(n);
+  if (!Number.isFinite(num)) return '—';
+  if (Math.abs(num) >= 1e12) return (num / 1e12).toFixed(digits) + 'T';
+  if (Math.abs(num) >= 1e9) return (num / 1e9).toFixed(digits) + 'B';
+  if (Math.abs(num) >= 1e6) return (num / 1e6).toFixed(digits) + 'M';
+  if (Math.abs(num) >= 1e3) return (num / 1e3).toFixed(digits) + 'K';
+  if (Math.abs(num) >= 1) return num.toLocaleString('en-US', { maximumFractionDigits: digits });
+  if (num === 0) return '0';
+  return num.toPrecision(3);
 }
 function fmtUsd(n) {
-  if (n === null || n === undefined || !isFinite(n)) return '—';
-  if (Math.abs(n) < 0.01 && n !== 0) return '$' + n.toPrecision(3);
-  return '$' + fmtNum(n, 2);
+  if (n === null || n === undefined) return '—';
+  const num = Number(n);
+  if (!Number.isFinite(num)) return '—';
+  if (Math.abs(num) < 0.01 && num !== 0) return '$' + num.toPrecision(3);
+  return '$' + fmtNum(num, 2);
 }
 function fmtPct(n, digits = 2) {
-  if (n === null || n === undefined || !isFinite(n)) return '—';
-  return (n > 0 ? '+' : '') + n.toFixed(digits) + '%';
+  if (n === null || n === undefined) return '—';
+  const num = Number(n);
+  if (!Number.isFinite(num)) return '—';
+  return (num > 0 ? '+' : '') + num.toFixed(digits) + '%';
 }
 function timeAgo(unixSec) {
   if (!unixSec) return 'time unknown';
@@ -352,7 +364,7 @@ function coordinatedActivity(scans, watchItems, nowMs, windowMs) {
     const group = events.filter((e) => e.at >= events[i].at && e.at - events[i].at <= win);
     const distinct = [...new Set(group.map((e) => e.wallet))];
     if (distinct.length >= 2) {
-      const key = distinct.sort().join('|') + '|' + Math.floor(events[i].at / win);
+      const key = distinct.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)).join('|') + '|' + Math.floor(events[i].at / win);
       if (!clusters.some((c) => c.key === key)) {
         clusters.push({ key, wallets: distinct,
           labels: [...new Set(group.map((e) => e.label))],
@@ -594,8 +606,8 @@ async function fetchBscWatch(address) {
   let txCount = null;
   try {
     const nonce = await bscRpc('eth_getTransactionCount', [address, 'latest']);
-    txCount = parseInt(nonce.result, 16);
-    if (!isFinite(txCount)) txCount = null;
+    txCount = Number.parseInt(nonce.result, 16);
+    if (!Number.isFinite(txCount)) txCount = null;
   } catch { txCount = null; }
   return { address, balanceBnb: weiHexToBnb(bal.result), txCount, source: bal.source };
 }
@@ -771,13 +783,13 @@ function renderWatchlist() {
     b.addEventListener('click', () => {
       $('#mintInput').value = b.dataset.sampleBonk;
       showView('scan');
-      scanToken(b.dataset.sampleBonk);
+      scanToken(b.dataset.sampleBonk).catch(logAsyncError('token scan'));
     }));
   document.querySelectorAll('[data-rescan]').forEach((b) =>
     b.addEventListener('click', () => {
-      if (b.dataset.rescan === 'token') { $('#mintInput').value = b.dataset.addr; showView('scan'); scanToken(b.dataset.addr); }
+      if (b.dataset.rescan === 'token') { $('#mintInput').value = b.dataset.addr; showView('scan'); scanToken(b.dataset.addr).catch(logAsyncError('token scan')); }
       else { $('#walletInput').value = b.dataset.addr; $('#walletLabel').value = b.dataset.label || '';
-        $('#bscInput').value = b.dataset.bsc || ''; showView('wallet'); scanWallet(b.dataset.addr, b.dataset.label, b.dataset.bsc); }
+        $('#bscInput').value = b.dataset.bsc || ''; showView('wallet'); scanWallet(b.dataset.addr, b.dataset.label, b.dataset.bsc).catch(logAsyncError('wallet scan')); }
     }));
   renderExposure();
 }
@@ -800,7 +812,7 @@ function renderExposure() {
     b.addEventListener('click', () => {
       $('#mintInput').value = b.dataset.exposureScan;
       showView('scan');
-      scanToken(b.dataset.exposureScan);
+      scanToken(b.dataset.exposureScan).catch(logAsyncError('token scan'));
     }));
 }
 
@@ -1321,22 +1333,28 @@ async function scanToken(rawMint) {
         $('#walletInput').value = b.dataset.creatorWatch;
         $('#walletLabel').value = symbol + ' creator candidate';
         showView('wallet');
-        scanWallet(b.dataset.creatorWatch, symbol + ' creator candidate', '');
+        scanWallet(b.dataset.creatorWatch, symbol + ' creator candidate', '').catch(logAsyncError('wallet scan'));
       }));
     box.querySelectorAll('[data-watch-wallet]').forEach((b) =>
       b.addEventListener('click', () => {
         $('#walletInput').value = b.dataset.watchWallet;
         $('#walletLabel').value = symbol + ' ' + (b.dataset.watchLabel || 'holder');
         showView('wallet');
-        scanWallet(b.dataset.watchWallet, symbol + ' ' + (b.dataset.watchLabel || 'holder'), '');
+        scanWallet(b.dataset.watchWallet, symbol + ' ' + (b.dataset.watchLabel || 'holder'), '').catch(logAsyncError('wallet scan'));
       }));
     $('#copyToken').addEventListener('click', () => {
       const text = `SOLWATCH: ${name} (${symbol}) risk ${risk.total}/100 ${risk.category}. ` +
         `Mint authority ${mintInfo.mintAuthority ? 'NOT revoked' : 'revoked'}, freeze ${mintInfo.freezeAuthority ? 'present' : 'revoked'}, ` +
         `top10 ${conc && conc.top10 !== undefined ? conc.top10.toFixed(1) + '%' : 'unknown'}, liquidity ${liq !== null ? fmtUsd(liq) : 'unknown'} (LP lock ${lock.lockStatus}), ` +
         `fresh-cluster ${freshCluster.flagged ? 'FLAGGED' : 'not flagged'}, bundle heuristic ${bundle.available ? bundle.level : 'not run'}. ${solscanToken(mint)}`;
-      navigator.clipboard && navigator.clipboard.writeText(text);
-      $('#copyToken').textContent = 'Copied ✓';
+      const copyBtn = $('#copyToken');
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text)
+          .then(() => { copyBtn.textContent = 'Copied ✓'; })
+          .catch((e) => { console.error('SOLWATCH clipboard copy failed:', e); copyBtn.textContent = 'Copy failed'; });
+      } else {
+        copyBtn.textContent = 'Copy unavailable';
+      }
     });
   } catch (e) {
     errBox.textContent = e.message;
@@ -1638,7 +1656,7 @@ async function scanWallet(rawAddr, rawLabel, rawBsc) {
     if (topBtn && holdings.length) topBtn.addEventListener('click', () => {
       $('#mintInput').value = holdings[0].mint;
       showView('scan');
-      scanToken(holdings[0].mint);
+      scanToken(holdings[0].mint).catch(logAsyncError('token scan'));
     });
   } catch (e) {
     errBox.textContent = e.message;
@@ -2230,7 +2248,7 @@ function bindInsiderGraph(root, uid, symbol) {
         if (wi) wi.value = addr;
         if (wl) wl.value = label;
         showView('wallet');
-        scanWallet(addr, label, '');
+        scanWallet(addr, label, '').catch(logAsyncError('wallet scan'));
       });
     });
   });
@@ -2247,7 +2265,7 @@ function bindWatchButtons(root, symbol) {
       if (wi) wi.value = b.dataset.watchWallet;
       if (wl) wl.value = label;
       showView('wallet');
-      scanWallet(b.dataset.watchWallet, label, '');
+      scanWallet(b.dataset.watchWallet, label, '').catch(logAsyncError('wallet scan'));
     });
   });
 }
@@ -2258,7 +2276,7 @@ function holderSnapshotFromRc(rc, atMs) {
   const byOwner = new Map();
   rc.topHolders.forEach((h) => {
     const owner = h.owner || h.address;
-    if (!owner || typeof h.pct !== 'number' || !isFinite(h.pct)) return;
+    if (!owner || typeof h.pct !== 'number' || !Number.isFinite(h.pct)) return;
     const prev = byOwner.get(owner);
     byOwner.set(owner, { owner, pct: (prev ? prev.pct : 0) + h.pct,
       insider: !!(prev && prev.insider) || !!h.insider });
@@ -2366,9 +2384,9 @@ function parseGeckoOhlcv(json) {
   list.forEach((row) => {
     if (!Array.isArray(row) || row.length < 6) return;
     const [at, open, high, low, close, volume] = row.map(Number);
-    if (!isFinite(at) || at <= 0 || !isFinite(close) || close <= 0) return;
+    if (!Number.isFinite(at) || at <= 0 || !Number.isFinite(close) || close <= 0) return;
     byAt.set(at, { at, open, high, low, close,
-      volume: isFinite(volume) ? volume : null });
+      volume: Number.isFinite(volume) ? volume : null });
   });
   return [...byAt.values()].sort((a, b) => a.at - b.at);
 }
@@ -2673,7 +2691,7 @@ async function runModuleLive(m) {
         if (bscAddr && isValidBscAddress(bscAddr)) {
           const bsc = await fetchBscWatch(bscAddr);
           let block = null;
-          try { block = parseInt((await bscRpc('eth_blockNumber', [])).result, 16); } catch { /* */ }
+          try { block = Number.parseInt((await bscRpc('eth_blockNumber', [])).result, 16); } catch { /* */ }
           extra = cardsHtml([['BSC balance', fmtNum(bsc.balanceBnb, 4) + ' BNB', '', short(bscAddr)],
             ['BSC outgoing tx', bsc.txCount === null ? '—' : String(bsc.txCount), '', 'nonce'],
             ['BSC block', block === null ? '—' : block.toLocaleString(), '', 'live head']]) +
@@ -2860,7 +2878,7 @@ function openRoadmapModule(id) {
     </div>`;
   document.querySelector('#roadmapDetailBody').innerHTML += moduleRunnerHtml(m);
   const runBtn = document.querySelector('#moduleRunBtn');
-  if (runBtn) runBtn.addEventListener('click', () => runModuleLive(m));
+  if (runBtn) runBtn.addEventListener('click', () => { runModuleLive(m).catch(logAsyncError('module run')); });
   const actions = document.querySelector('#roadmapDetailActions');
   actions.innerHTML = m.action
     ? `<button type="button" class="btn primary" data-roadmap-action="${esc(m.action.view)}">${esc(m.action.label)}</button>
@@ -2872,7 +2890,7 @@ function openRoadmapModule(id) {
   detail.hidden = false;
   detail.scrollIntoView({ behavior: 'smooth', block: 'start' });
   document.querySelector('#roadmapDetailTitle').focus({ preventScroll: true });
-  runModuleLive(m); // detail screens run live immediately, editable to re-run
+  runModuleLive(m).catch(logAsyncError('module run')); // detail screens run live immediately, editable to re-run
 }
 function closeRoadmapModule() {
   const detail = document.querySelector('#roadmapDetail');
@@ -2932,16 +2950,16 @@ if (typeof document !== 'undefined') document.addEventListener('DOMContentLoaded
   if (!location.hash) history.replaceState(null, '', '#home');
   showView(viewFromHash(), { updateHash: false });
   $('#statScans').textContent = MemoryStore.scanCount();
-  renderAlerts(); renderNotes(); MemoryStore.probeMeko(); renderWatchlist(); renderCoordinated(); renderRoadmapModules();
+  renderAlerts(); renderNotes(); MemoryStore.probeMeko().catch(logAsyncError('Meko probe')); renderWatchlist(); renderCoordinated(); renderRoadmapModules();
   $('#roadmapDetailClose').addEventListener('click', closeRoadmapModule);
-  loadMarket();
+  loadMarket().catch(logAsyncError('market load'));
 
-  $('#tokenForm').addEventListener('submit', (e) => { e.preventDefault(); scanToken($('#mintInput').value); });
+  $('#tokenForm').addEventListener('submit', (e) => { e.preventDefault(); scanToken($('#mintInput').value).catch(logAsyncError('token scan')); });
   document.querySelectorAll('[data-mint]').forEach((b) => b.addEventListener('click', () => {
-    $('#mintInput').value = b.dataset.mint; scanToken(b.dataset.mint);
+    $('#mintInput').value = b.dataset.mint; scanToken(b.dataset.mint).catch(logAsyncError('token scan'));
   }));
   $('#walletForm').addEventListener('submit', (e) => {
-    e.preventDefault(); scanWallet($('#walletInput').value, $('#walletLabel').value, $('#bscInput').value);
+    e.preventDefault(); scanWallet($('#walletInput').value, $('#walletLabel').value, $('#bscInput').value).catch(logAsyncError('wallet scan'));
   });
   $('#noteForm').addEventListener('submit', (e) => {
     e.preventDefault();
