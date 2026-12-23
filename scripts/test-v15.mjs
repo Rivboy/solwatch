@@ -15,7 +15,8 @@ check('bsc valid lowercase', isValidBscAddress('0x000000000000000000000000000000
 check('bsc valid mixed case', isValidBscAddress('0xAbCdEf0123456789AbCdEf0123456789AbCdEf01'));
 check('bsc rejects short', !isValidBscAddress('0x1234'));
 check('bsc rejects no prefix', !isValidBscAddress('AbCdEf0123456789AbCdEf0123456789AbCdEf01'));
-check('bsc rejects solana addr', !isValidBscAddress('2VFTHUvxpyBy1kbrygMresuqgTDV6LMX9Q9cYXqD7kCF'));
+// Example Solana address (public BONK token mint) must not validate as BSC.
+check('bsc rejects solana addr', !isValidBscAddress('DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263'));
 
 // Wei conversion
 check('wei 1 BNB', weiHexToBnb('0xde0b6b3a7640000') === 1);
