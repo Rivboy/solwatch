@@ -46,12 +46,14 @@ Browser (PWA) ──POST /api/helius {jsonrpc, method, params}──▶ Cloudfla
 ## Files
 
 - `worker.js` — the Worker entry: RPC allowlist proxy, `/meko` route,
-  Phase 8 watch API + Telegram webhook routing, cron `scheduled()`.
+  Phase 9 `/enhanced-tx` indexed-decoding route, Phase 8 watch API +
+  Telegram webhook routing, cron `scheduled()`.
   Deployed as `solwatch-proxy` (solwatch-proxy.divboy542.workers.dev)
   via Cloudflare Git builds from this repo folder.
-- `alerts.mjs` — Phase 8 backend logic (pairing, registration, cron
-  poll, classification duplicate, Telegram sending), dependency-injected
-  for tests (`scripts/test-phase8.mjs`, mocked KV/Helius/Telegram).
+- `alerts.mjs` — Phase 8/9 backend logic (pairing, registration, cron
+  poll, inferred + indexed classification duplicates, Telegram
+  sending), dependency-injected for tests (`scripts/test-phase8.mjs`,
+  `scripts/test-phase9.mjs`, mocked KV/Helius/Telegram).
 - `wrangler.toml` — committed Worker config: name, cron trigger, KV
   binding. **No secrets in this file** (secrets live in Cloudflare
   encrypted secrets); `.gitignore` has an explicit exception for it
@@ -69,9 +71,16 @@ Pushing to `main` triggers Cloudflare Workers Builds for this Worker
 
 ## Credit budget sanity
 
-Free plan: 1M credits/month, 10 req/s. A token scan ≈ 6–10 RPC calls, a
-wallet scan ≈ 8. Even 1,000 scans/day ≈ 10k calls/day — well inside budget.
-The rate limit above protects against one abuser draining it.
+Free plan: 1M credits/month. A token scan ≈ 6–10 RPC calls, a wallet
+scan ≈ 8 RPC calls **plus one Enhanced Transactions batch at 100
+credits/request** (official docs; batch up to 100 upstream, SOLWATCH
+caps at 10) when signatures are not already cached on-device. Cached
+signatures cost 0. Backend enhanced batches: max 4/cycle, only in
+cycles with fresh signatures. Monitor actual burn on the dashboard;
+Helius marks Enhanced legacy/maintenance with Parsed Events successor
+at 10 credits/request — migrate the upstream URL + envelope handling
+(classifier already normalises it) if burn demands. The rate limit
+above protects against one abuser draining it.
 
 ## Meko shared-memory route (`POST /meko`)
 
@@ -102,6 +111,37 @@ the app caches them 5 minutes and only runs them when module #1 is
 opened/run. If the Worker is not yet redeployed with these methods,
 the app labels DAS unavailable and runs its bounded
 parsed-transaction mint-creation fallback instead.
+
+
+## Phase 9 indexed swap decoding (`POST /enhanced-tx`, v2.3)
+
+Browser sends `{transactions: [signature, ...]}`; Worker forwards to
+Helius Enhanced Transactions `POST https://mainnet.helius-rpc.com/v0/transactions?api-key=…`
+with `{transactions, commitment: "finalized"}` and the server-side
+`HELIUS_API_KEY`. Protections mirror the RPC route: origin allowlist,
+per-IP rate limit, POST only, **16 KB body cap**, **max 10 signatures**,
+each validated as exactly 64 bytes base58 (junk never reaches the paid
+indexer), duplicates removed. Missing key → `503 {ok:false,error:
+{message:"Enhanced proxy not configured"}}` so the app falls back to
+inferred labels. Upstream non-200 / non-array / unreachable →
+sanitized `502` (or `429` passthrough status) with a generic message —
+upstream bodies are never forwarded. Success returns the documented
+flat array unchanged with `Cache-Control: no-store` (the app caches
+trimmed parses per signature on-device; chain data itself is immutable
+per signature).
+
+Credit discipline is the design constraint: **100 credits per
+request** regardless of batch size (official Enhanced Transactions
+docs, checked 23 Dec 2026; free plan 2 req/s for this API). App:
+wallet scan = 1 batch of ≤6, Live Watch = 1 batch of ≤10 across all
+wallets per cycle, per-signature localStorage cache cap 200. Backend:
+1 batch per wallet with fresh signatures, max 4 batches/cycle, counts
+as one Worker subrequest; any enhanced failure falls back to inferred
+classification without touching seen-state. Labels: indexer-typed
+SWAP/liquidity with wallet legs = confirmed; everything else stays
+swap-like/liquidity-ish (inferred); transfer ≠ sale in both grades.
+Live-verify after deploy with one real public signature before
+claiming confirmed labels in production copy.
 
 ## Phase 8 backend Telegram alerts (v2.2, live + configured 23 Dec 2026)
 
@@ -147,19 +187,23 @@ Helius credits; existing chats can always re-register).
 ### Poll cycle
 
 Sequential per chat/wallet. Same wallet watched by several chats is
-polled once per cycle (signature + parsed-tx caches). Per wallet:
-`getSignaturesForAddress` limit 8 → new signatures vs stored last-seen
-→ parsed `getTransaction` only for new ones, max 4 classified per
-wallet (extras marked seen and counted in a summary message), global
-caps of 20 classifications and 44 Helius RPC subrequests per cycle
-(Workers Free allows 50 subrequests/invocation; wallets beyond budget
-are deferred untouched to the next cycle, never silently dropped).
-First sight of a wallet baselines silently. Classification is a
-minimal, tested duplicate of app.js `classifyTx` (browser bundle has
-no module system to share it) — keep the honesty rules in sync:
-swap-like sell only with token-out + asset-in evidence, transfer-out
-explicitly "not a confirmed sale", liquidity-ish removal, revival
-after >30 days vs stored last-activity. Alerts dedupe by
+polled once per cycle (signature + parsed-tx + enhanced caches). Per
+wallet: `getSignaturesForAddress` limit 8 → new signatures vs stored
+last-seen → one batched Enhanced Transactions call for the fresh
+signatures (Phase 9, max 4 batches/cycle; failure/cap = inferred
+fallback, seen-state untouched) → parsed `getTransaction` only where
+the indexer could not prove the tx, max 4 classified per wallet
+(extras marked seen and counted in a summary message), global caps of
+20 classifications and 44 Helius subrequests per cycle (Workers Free
+allows 50 subrequests/invocation; wallets beyond budget are deferred
+untouched to the next cycle, never silently dropped). First sight of
+a wallet baselines silently. Classification is a minimal, tested
+duplicate of app.js `classifyTx` + `classifyEnhancedTx` (browser
+bundle has no module system to share it) — keep the honesty rules in
+sync: Confirmed swap only when the indexer types SWAP with wallet
+legs, inferred token-out + asset-in is swap-like, transfer-out
+explicitly "not a confirmed sale", liquidity removed (indexed) vs
+liquidity-ish removal, revival after >30 days vs stored last-activity. Alerts dedupe by
 `wallet|signature|kind` in `seenEvents`; if Telegram sending fails,
 seen-state for alerting wallets is not advanced, so the next cycle
 retries (at-least-once: a crash between send and KV write can repeat

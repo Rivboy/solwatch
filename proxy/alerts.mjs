@@ -1,4 +1,4 @@
-// SOLWATCH Phase 8 (v2.2) — 24/7 backend alerts.
+// SOLWATCH Phase 8/9 (v2.3) — 24/7 backend alerts + indexed decoding.
 //
 // Polling backend, not webhooks: a Worker Cron Trigger (every 2 minutes,
 // see wrangler.toml) polls registered wallets through Helius RPC, compares
@@ -11,10 +11,11 @@
 // mocked KV, Helius and Telegram. worker.js wires the real globals in.
 //
 // Classification below is a minimal, tested duplicate of app.js classifyTx
-// (the browser bundle has no module system to share it with the Worker).
-// Keep the honesty rules in sync: swap-like sell only with token-out +
-// asset-in evidence; transfer-out is explicitly NOT a sale; liquidity is
-// "liquidity-ish", never a confirmed pool withdrawal.
+// + classifyEnhancedTx (no shared module system with the browser bundle).
+// Keep the honesty rules in sync: "Confirmed swap" only when the Helius
+// indexer types SWAP with wallet legs; inferred token-out + asset-in is
+// swap-like; transfer-out is explicitly NOT a sale; inferred liquidity
+// is "liquidity-ish", indexed liquidity removal is confirmed as typed.
 
 export const PAIR_CODE_TTL_SECONDS = 900; // 15 minutes
 export const MAX_WALLETS_PER_CHAT = 10;
@@ -195,7 +196,7 @@ export function classifyBackendTx(tx, wallet) {
   const ix = instructionEvidence(tx);
   const dexNote = ix.dexNames.length
     ? ' DEX route: ' + ix.dexNames.join(', ') + '.' : '';
-  const base = { solDelta, dexNames: ix.dexNames,
+  const base = { evidenceGrade: 'inferred', solDelta, dexNames: ix.dexNames,
     tokenOut: out.map(([mint, v]) => ({ mint, amount: Math.abs(v) })),
     tokenIn: inn.map(([mint, v]) => ({ mint, amount: v })) };
 
@@ -253,6 +254,213 @@ export function classifyBackendTx(tx, wallet) {
     label: 'Other interaction',
     evidence: 'No SOL/token balance change detected for this wallet.' + dexNote };
 }
+/* ---- Phase 9 indexed decoding (minimal duplicate of app.js) --------
+   Helius Enhanced Transactions types a tx (SWAP / ADD_LIQUIDITY /
+   REMOVE_LIQUIDITY / TRANSFER / BURN). Only indexer-typed evidence may
+   say "Confirmed swap" / "Liquidity removed (indexed)" in Telegram;
+   everything else falls back to classifyBackendTx inference above.
+   Official cost: 100 credits per REQUEST (batch up to 100 upstream);
+   the poller batches one wallet's fresh signatures per call, caps
+   batches per cycle, and never lets an enhanced failure break polling
+   or advance seen-state. */
+export const ENHANCED_BATCH_CAP_PER_CYCLE = 4;
+const KNOWN_MINT_SYMBOLS = {
+  'So11111111111111111111111111111111111111112': 'SOL',
+  'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v': 'USDC',
+  'Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB': 'USDT',
+  'DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263': 'BONK',
+  '7GCihgDB8fe6KNjn2MYtkzZcRjQy3t9GHdC8uHYmW2hr': 'POPCAT',
+};
+const QUOTE_SYMBOLS = new Set(['SOL', 'USDC', 'USDT']);
+function enhancedSourceLabel(source) {
+  const map = { JUPITER: 'Jupiter', RAYDIUM: 'Raydium', PUMP_FUN: 'Pump.fun',
+    PUMP_AMM: 'PumpSwap', ORCA: 'Orca', METEORA: 'Meteora',
+    PHOENIX: 'Phoenix' };
+  const raw = String(source || '').trim();
+  if (!raw) return 'an indexed DEX route';
+  return map[raw] || raw.toLowerCase().replace(/_/g, ' ')
+    .replace(/\b\w/g, (c) => c.toUpperCase());
+}
+function rawToUi(raw, decimals) {
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return null;
+  const d = Number.isFinite(Number(decimals)) ? Number(decimals) : 0;
+  return n / Math.pow(10, d);
+}
+function assetLabel(asset) {
+  const name = asset.symbol || (asset.mint ? truncateAddress(asset.mint) : 'SOL');
+  return (Number.isFinite(asset.amount) ? fmtAmount(asset.amount) + ' ' : '') + name;
+}
+function normalizeEnhancedTx(item) {
+  if (!item || typeof item !== 'object') return null;
+  if (item.parsed && typeof item.parsed === 'object') {
+    if (item.parserStatus && item.parserStatus !== 'OK') return null;
+    const p = item.parsed;
+    const summary = p.summary || {};
+    const parsedData = summary.parsedData || {};
+    return { signature: item.signature || null,
+      type: summary.type ? String(summary.type).toUpperCase() : 'UNKNOWN',
+      source: parsedData.protocol || null, fee: p.fee, feePayer: p.feePayer,
+      nativeTransfers: p.nativeTransfers || [],
+      tokenTransfers: (p.tokenTransfers || []).map((t) => ({ ...t,
+        tokenAmount: t.rawTokenAmount !== undefined
+          ? rawToUi(t.rawTokenAmount, t.decimals) : t.tokenAmount })),
+      accountData: p.accountData || [],
+      events: parsedData.swap || parsedData.tokenInputs || parsedData.tokenOutputs
+        ? { swap: parsedData.swap || parsedData } : (p.events || {}) };
+  }
+  if (!item.signature && !item.type) return null;
+  return { signature: item.signature || null,
+    type: String(item.type || 'UNKNOWN').toUpperCase(),
+    source: item.source || null, fee: item.fee, feePayer: item.feePayer,
+    nativeTransfers: item.nativeTransfers || [],
+    tokenTransfers: item.tokenTransfers || [],
+    accountData: item.accountData || [], events: item.events || {} };
+}
+function enhancedWalletLegs(tx, wallet) {
+  const out = [], inn = [];
+  const push = (list, mint, amount) => {
+    if (!mint && amount === null) return;
+    const symbol = mint ? (KNOWN_MINT_SYMBOLS[mint] || null) : 'SOL';
+    const existing = list.find((a) => a.mint === mint);
+    if (existing) {
+      if (Number.isFinite(existing.amount) && Number.isFinite(amount))
+        existing.amount += amount;
+      else if (!Number.isFinite(existing.amount)) existing.amount = amount;
+    } else list.push({ mint: mint || null, symbol, amount });
+  };
+  const swap = tx.events && tx.events.swap;
+  if (swap && (swap.tokenInputs || swap.tokenOutputs ||
+      swap.nativeInput || swap.nativeOutput)) {
+    const amt = (t) => t.rawTokenAmount
+      ? rawToUi(t.rawTokenAmount.tokenAmount, t.rawTokenAmount.decimals)
+      : (Number.isFinite(Number(t.tokenAmount)) ? Number(t.tokenAmount) : null);
+    (swap.tokenInputs || []).forEach((t) => {
+      if (t.userAccount === wallet) push(out, t.mint, amt(t));
+    });
+    (swap.tokenOutputs || []).forEach((t) => {
+      if (t.userAccount === wallet) push(inn, t.mint, amt(t));
+    });
+    if (swap.nativeInput && swap.nativeInput.account === wallet) {
+      const v = rawToUi(swap.nativeInput.amount, 9);
+      if (v > 0.00001) push(out, null, v);
+    }
+    if (swap.nativeOutput && swap.nativeOutput.account === wallet) {
+      const v = rawToUi(swap.nativeOutput.amount, 9);
+      if (v > 0.00001) push(inn, null, v);
+    }
+    if (out.length || inn.length) return { out, inn };
+  }
+  const net = new Map();
+  let nativeChange = null;
+  (tx.accountData || []).forEach((a) => {
+    (a.tokenBalanceChanges || []).forEach((c) => {
+      if (c.userAccount !== wallet || !c.mint || !c.rawTokenAmount) return;
+      const ui = rawToUi(c.rawTokenAmount.tokenAmount,
+        c.rawTokenAmount.decimals);
+      if (ui !== null) net.set(c.mint, (net.get(c.mint) || 0) + ui);
+    });
+    if (a.account === wallet && Number.isFinite(Number(a.nativeBalanceChange)))
+      nativeChange = Number(a.nativeBalanceChange);
+  });
+  net.forEach((v, mint) => {
+    if (v < -1e-9) push(out, mint, Math.abs(v));
+    else if (v > 1e-9) push(inn, mint, v);
+  });
+  if (nativeChange !== null) {
+    let sol = nativeChange / 1e9;
+    if (tx.feePayer === wallet && Number.isFinite(Number(tx.fee)))
+      sol += Number(tx.fee) / 1e9;
+    if (sol < -0.00001) push(out, null, Math.abs(sol));
+    else if (sol > 0.00001) push(inn, null, sol);
+  }
+  if (out.length || inn.length) return { out, inn };
+  (tx.tokenTransfers || []).forEach((t) => {
+    const v = t.rawTokenAmount !== undefined
+      ? rawToUi(t.rawTokenAmount, t.decimals)
+      : (Number.isFinite(Number(t.decimals)) &&
+          Number.isFinite(Number(t.tokenAmount))
+        ? rawToUi(t.tokenAmount, t.decimals) : null);
+    if (t.fromUserAccount === wallet) push(out, t.mint, v);
+    if (t.toUserAccount === wallet) push(inn, t.mint, v);
+  });
+  (tx.nativeTransfers || []).forEach((t) => {
+    const v = rawToUi(t.amount, 9);
+    if (t.fromUserAccount === wallet && v > 0.00001) push(out, null, v);
+    if (t.toUserAccount === wallet && v > 0.00001) push(inn, null, v);
+  });
+  return { out, inn };
+}
+export function classifyEnhancedBackendTx(item, wallet) {
+  const tx = normalizeEnhancedTx(item);
+  if (!tx || !wallet) return null;
+  const type = tx.type;
+  const source = enhancedSourceLabel(tx.source);
+  const legs = enhancedWalletLegs(tx, wallet);
+  const base = { evidenceGrade: 'indexed-confirmed', enhancedType: type,
+    source: tx.source || null, dexNames: tx.source ? [source] : [],
+    tokenOut: legs.out.filter((a) => a.mint)
+      .map((a) => ({ mint: a.mint, amount: a.amount })),
+    tokenIn: legs.inn.filter((a) => a.mint)
+      .map((a) => ({ mint: a.mint, amount: a.amount })),
+    solDelta: 0 };
+  const gradeNote = ' Evidence grade: indexed-confirmed (Helius typed ' +
+    type + ' via ' + source + ').';
+  if (type === 'SWAP') {
+    if (!legs.out.length || !legs.inn.length) return null;
+    const isQuote = (a) => !a.mint || QUOTE_SYMBOLS.has(a.symbol);
+    const nonQuoteOut = legs.out.filter((a) => !isQuote(a));
+    const nonQuoteIn = legs.inn.filter((a) => !isQuote(a));
+    const quoteOut = legs.out.filter(isQuote);
+    const quoteIn = legs.inn.filter(isQuote);
+    const outText = legs.out.map(assetLabel).join(' + ');
+    const inText = legs.inn.map(assetLabel).join(' + ');
+    if (nonQuoteOut.length && quoteIn.length && !nonQuoteIn.length)
+      return { ...base, kind: 'swap', subtype: 'sell',
+        label: `Confirmed swap — sold ${outText} for ${inText} via ${source}`,
+        evidence: `Indexer-confirmed sale: ${outText} out, ${inText} in, via ${source}.` + gradeNote };
+    if (nonQuoteIn.length && quoteOut.length && !nonQuoteOut.length)
+      return { ...base, kind: 'swap', subtype: 'buy',
+        label: `Confirmed swap — bought ${inText} for ${outText} via ${source}`,
+        evidence: `Indexer-confirmed buy: ${outText} out, ${inText} in, via ${source}.` + gradeNote };
+    return { ...base, kind: 'swap', subtype: 'swap',
+      label: `Confirmed swap — swapped ${outText} for ${inText} via ${source}`,
+      evidence: `Indexer-confirmed token-to-token swap: ${outText} out, ${inText} in, via ${source}.` + gradeNote };
+  }
+  if (/LIQUIDITY/.test(type)) {
+    const removing = /REMOVE|DECREASE|WITHDRAW|EXIT|BURN_LIQUIDITY/.test(type);
+    const adding = /ADD|INCREASE|DEPOSIT|CREATE/.test(type);
+    if ((!removing && !adding) || (!legs.out.length && !legs.inn.length))
+      return null;
+    const outText = legs.out.length ? legs.out.map(assetLabel).join(' + ') : 'none';
+    const inText = legs.inn.length ? legs.inn.map(assetLabel).join(' + ') : 'none';
+    return { ...base, kind: 'liquidity',
+      subtype: removing ? 'liquidity-remove-indexed' : 'liquidity-add-indexed',
+      label: removing ? 'Liquidity removed (indexed)' : 'Liquidity added (indexed)',
+      evidence: `Indexer typed this ${type} via ${source}: out ${outText}; in ${inText}.` + gradeNote };
+  }
+  if (type === 'TRANSFER') {
+    if (legs.out.length && !legs.inn.length)
+      return { ...base, kind: 'transfer', subtype: 'transfer',
+        label: 'Transfer out / distribution (indexed)',
+        evidence: 'Indexer typed this TRANSFER: sent ' +
+          legs.out.map(assetLabel).join(' + ') +
+          ' with no asset received back. This is NOT counted as a sale.' + gradeNote };
+    if (legs.inn.length && !legs.out.length)
+      return { ...base, kind: 'receive', subtype: 'receive',
+        label: 'Receive (indexed)',
+        evidence: 'Indexer typed this TRANSFER: received ' +
+          legs.inn.map(assetLabel).join(' + ') + '.' + gradeNote };
+    return null;
+  }
+  if (type === 'BURN' && legs.out.length && !legs.inn.length)
+    return { ...base, kind: 'burn', subtype: 'burn', label: 'Burn (indexed)',
+      evidence: 'Indexer typed this BURN: destroyed ' +
+        legs.out.map(assetLabel).join(' + ') +
+        '; not a sale.' + gradeNote };
+  return null;
+}
+
 /* Classified tx -> backend alert event, or null. Mirrors app.js
    liveWalletEvent: swap-like sell, transfer out, liquidity-ish removal. */
 export function backendWalletEvent({ wallet, label, sig, cls } = {}) {
@@ -262,7 +470,9 @@ export function backendWalletEvent({ wallet, label, sig, cls } = {}) {
     evidence: cls.evidence || '',
     key: wallet + '|' + sig.signature + '|' + cls.kind + ':' + (cls.subtype || '') };
   if (cls.kind === 'swap' && cls.subtype !== 'buy') {
-    return { ...base, type: 'swap-sell', title: 'Swap-like sell detected' };
+    return { ...base, type: 'swap-sell',
+      title: cls.evidenceGrade === 'indexed-confirmed'
+        ? 'Confirmed swap sell detected' : 'Swap-like sell detected' };
   }
   if (cls.kind === 'transfer') {
     return { ...base, type: 'transfer-out',
@@ -270,7 +480,8 @@ export function backendWalletEvent({ wallet, label, sig, cls } = {}) {
   }
   if (cls.kind === 'liquidity' && /remove/.test(cls.subtype || '')) {
     return { ...base, type: 'liquidity-removal',
-      title: 'Liquidity-ish removal' };
+      title: cls.evidenceGrade === 'indexed-confirmed'
+        ? 'Liquidity removed (indexed)' : 'Liquidity-ish removal' };
   }
   return null;
 }
@@ -501,6 +712,38 @@ export function createAlertsBackend(deps = {}) {
         String(body.error.message || 'unknown').slice(0, 120));
     }
     return body ? body.result : null;
+  }
+
+  /* Phase 9: one batched Enhanced Transactions call for a wallet's
+     fresh signatures. Counts as one Worker subrequest in the cycle
+     budget; Helius credit cost is 100/request (official docs), which
+     is why callers batch and cap batches per cycle. ANY failure
+     returns an empty map — polling falls back to inferred labels and
+     seen-state handling is untouched. */
+  async function enhancedBatch(env, budget, signatures) {
+    const wanted = [...new Set(signatures || [])].slice(0, 10);
+    if (!wanted.length || !env.HELIUS_API_KEY) return new Map();
+    if (budget && budget.used >= RPC_BUDGET_PER_CYCLE) return new Map();
+    if (budget) budget.used += 1;
+    try {
+      const res = await fetchImpl(
+        'https://mainnet.helius-rpc.com/v0/transactions?api-key=' +
+          env.HELIUS_API_KEY,
+        { method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ transactions: wanted,
+            commitment: 'finalized' }) });
+      if (!res.ok) return new Map();
+      const json = await res.json().catch(() => null);
+      if (!Array.isArray(json)) return new Map();
+      const bySig = new Map();
+      json.forEach((item) => {
+        const norm = normalizeEnhancedTx(item);
+        if (norm && norm.signature) bySig.set(norm.signature, item);
+      });
+      return bySig;
+    } catch {
+      return new Map();
+    }
   }
 
   /* Self-register the Telegram webhook using only env secrets, so the
@@ -779,11 +1022,13 @@ export function createAlertsBackend(deps = {}) {
     let classifyUsed = 0;
     const summary = { skipped: false, chats: 0, wallets: 0, alerts: 0,
       messages: 0, errors: 0, deferred: 0, skippedClassified: 0,
-      rpcUsed: 0 };
+      rpcUsed: 0, enhancedBatches: 0, enhancedConfirmed: 0 };
     // Signature lists and parsed txs are cached per cycle so the same
     // wallet watched by several chats costs one RPC poll, not one each.
     const sigCache = new Map();
     const txCache = new Map();
+    const enhancedCache = new Map(); // signature -> item | null (attempted)
+    let enhancedBatchesUsed = 0;
     async function signaturesFor(address) {
       if (!sigCache.has(address)) {
         sigCache.set(address, await heliusRpc(env, budget,
@@ -795,12 +1040,38 @@ export function createAlertsBackend(deps = {}) {
     async function classifiedTx(address, signature) {
       const cacheKey = address + '|' + signature;
       if (!txCache.has(cacheKey)) {
-        const tx = await heliusRpc(env, budget, 'getTransaction',
-          [signature,
-            { encoding: 'jsonParsed', maxSupportedTransactionVersion: 0 }]);
-        txCache.set(cacheKey, classifyBackendTx(tx, address));
+        const enhancedItem = enhancedCache.get(signature);
+        const indexed = enhancedItem
+          ? classifyEnhancedBackendTx(enhancedItem, address) : null;
+        if (indexed) {
+          summary.enhancedConfirmed += 1;
+          txCache.set(cacheKey, indexed);
+        } else {
+          const tx = await heliusRpc(env, budget, 'getTransaction',
+            [signature,
+              { encoding: 'jsonParsed', maxSupportedTransactionVersion: 0 }]);
+          txCache.set(cacheKey, classifyBackendTx(tx, address));
+        }
       }
       return txCache.get(cacheKey);
+    }
+    /* Prefetch enhanced parses for one wallet's fresh signatures in a
+       single batched call, bounded per cycle. Failure/cap leaves the
+       cache empty for those signatures and classification infers. */
+    async function prefetchEnhanced(signatures) {
+      const missing = [...new Set(signatures || [])]
+        .filter((sig) => !enhancedCache.has(sig));
+      if (!missing.length) return;
+      if (enhancedBatchesUsed >= ENHANCED_BATCH_CAP_PER_CYCLE ||
+          budget.used + 1 > RPC_BUDGET_PER_CYCLE) {
+        missing.forEach((sig) => enhancedCache.set(sig, null));
+        return;
+      }
+      enhancedBatchesUsed += 1;
+      summary.enhancedBatches += 1;
+      const bySig = await enhancedBatch(env, budget, missing);
+      missing.forEach((sig) =>
+        enhancedCache.set(sig, bySig.get(sig) || null));
     }
 
     const chatIds = await listWatchChatIds(env);
@@ -852,7 +1123,7 @@ export function createAlertsBackend(deps = {}) {
         if (!fresh.length) continue;
         const toClassify = fresh.slice(0, CLASSIFY_CAP_PER_WALLET);
         if (classifyUsed + toClassify.length > CLASSIFY_CAP_PER_CYCLE ||
-            budget.used + toClassify.length > RPC_BUDGET_PER_CYCLE) {
+            budget.used + toClassify.length + 1 > RPC_BUDGET_PER_CYCLE) {
           // Defer the whole wallet: seen-state stays put so the next
           // cycle retries instead of silently dropping these moves.
           summary.deferred += 1;
@@ -874,6 +1145,7 @@ export function createAlertsBackend(deps = {}) {
             walletEvents.push(revival);
           }
         }
+        await prefetchEnhanced(toClassify.map((sig) => sig.signature));
         let classifyFailed = false;
         for (const sig of toClassify.slice().reverse()) {
           let cls;

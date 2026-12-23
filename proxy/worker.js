@@ -1,4 +1,8 @@
-// SOLWATCH — Helius + Meko key proxy and Phase 8 Telegram alerts backend
+// SOLWATCH — Helius + Meko key proxy, Phase 8 Telegram alerts backend,
+// Phase 9 /enhanced-tx indexed swap decoding (Helius Enhanced
+// Transactions POST /v0/transactions; 100 credits per REQUEST per
+// official docs, so the app batches max 10 signatures per call and
+// caches per signature — this route hard-caps the batch at 10).
 // (Cloudflare Worker). Keys live only in encrypted secrets:
 // HELIUS_API_KEY / MEKO_API_KEY / TELEGRAM_BOT_TOKEN /
 // TELEGRAM_WEBHOOK_SECRET. See PROXY.md for design rules and go-live steps.
@@ -59,6 +63,90 @@ function jsonError(status, message) {
 }
 
 
+
+const ENHANCED_TX_MAX_SIGNATURES = 10;
+const ENHANCED_TX_MAX_BODY_BYTES = 16 * 1024;
+const B58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+/* A Solana signature is 64 bytes base58-encoded (87-88 chars). Decode
+   length is checked exactly so junk never reaches the paid indexer. */
+function isValidSignature(sig) {
+  if (typeof sig !== "string") return false;
+  const a = sig.trim();
+  if (a.length < 64 || a.length > 88) return false;
+  let bytes = [0];
+  for (const ch of a) {
+    const v = B58_ALPHABET.indexOf(ch);
+    if (v === -1) return false;
+    let carry = v;
+    for (let i = 0; i < bytes.length; i++) {
+      carry += bytes[i] * 58;
+      bytes[i] = carry & 0xff;
+      carry >>= 8;
+    }
+    while (carry > 0) { bytes.push(carry & 0xff); carry >>= 8; }
+  }
+  let leadingZeros = 0;
+  while (leadingZeros < a.length && a[leadingZeros] === "1") leadingZeros++;
+  const magnitude = (bytes.length === 1 && bytes[0] === 0) ? 0 : bytes.length;
+  return leadingZeros + magnitude === 64;
+}
+function enhancedError(status, message, cors) {
+  return new Response(
+    JSON.stringify({ ok: false, error: { message } }),
+    { status, headers: { "Content-Type": "application/json",
+      "Cache-Control": "no-store", ...(cors || {}) } });
+}
+/* Phase 9: forward a capped signature batch to Helius Enhanced
+   Transactions with the server-side key. Upstream bodies are never
+   passed through on error (sanitized message only); success must be
+   the documented flat array or it is treated as unavailable. */
+async function handleEnhancedTx(request, env, cors) {
+  const bodyText = await request.text();
+  if (bodyText.length > ENHANCED_TX_MAX_BODY_BYTES)
+    return enhancedError(413, "Body too large", cors);
+  let payload;
+  try { payload = JSON.parse(bodyText); }
+  catch { return enhancedError(400, "Invalid JSON", cors); }
+  const list = payload && payload.transactions;
+  if (!Array.isArray(list) || list.length === 0)
+    return enhancedError(400, "transactions must be a non-empty array", cors);
+  if (list.length > ENHANCED_TX_MAX_SIGNATURES)
+    return enhancedError(400,
+      `max ${ENHANCED_TX_MAX_SIGNATURES} signatures per batch`, cors);
+  const signatures = [];
+  for (const sig of list) {
+    if (!isValidSignature(sig))
+      return enhancedError(400, "invalid transaction signature in batch", cors);
+    const clean = sig.trim();
+    if (!signatures.includes(clean)) signatures.push(clean);
+  }
+  if (!env.HELIUS_API_KEY)
+    return enhancedError(503, "Enhanced proxy not configured", cors);
+  let upstream;
+  try {
+    upstream = await fetch(
+      `https://mainnet.helius-rpc.com/v0/transactions?api-key=${env.HELIUS_API_KEY}`,
+      { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ transactions: signatures,
+          commitment: "finalized" }) });
+  } catch {
+    return enhancedError(502, "Enhanced indexer unreachable", cors);
+  }
+  if (!upstream.ok) {
+    await upstream.text().catch(() => "");
+    return enhancedError(upstream.status === 429 ? 429 : 502,
+      "Enhanced indexer unavailable (HTTP " + upstream.status + ")", cors);
+  }
+  const json = await upstream.json().catch(() => null);
+  if (!Array.isArray(json))
+    return enhancedError(502, "Enhanced indexer returned unexpected shape", cors);
+  return new Response(JSON.stringify(json), {
+    status: 200,
+    headers: { "Content-Type": "application/json",
+      "Cache-Control": "no-store", ...cors },
+  });
+}
+
 const MEKO_TOOLS = new Set(["memory_add", "memory_search", "datapack_list"]);
 const DEFAULT_ORIGINS = ["https://solwatch.pages.dev"];
 
@@ -85,7 +173,7 @@ async function mekoCall(env, payload) {
     method: "POST", headers,
     body: JSON.stringify({ jsonrpc: "2.0", id: 0, method: "initialize",
       params: { protocolVersion: "2025-03-26", capabilities: {},
-        clientInfo: { name: "solwatch-proxy", version: "2.2" } } }),
+        clientInfo: { name: "solwatch-proxy", version: "2.3" } } }),
   });
   const session = init.headers.get("Mcp-Session-Id");
   if (session) headers["Mcp-Session-Id"] = session;
@@ -155,6 +243,12 @@ export default {
       if (!allowedOrigins.includes(origin)) return jsonError(403, "Origin not allowed");
       if (rateLimited(ip)) return jsonError(429, "Rate limited — slow down");
       return alertsBackend.handleWatchApi(request, env, pathname, cors);
+    }
+    if (pathname === "/enhanced-tx") {
+      if (request.method !== "POST") return jsonError(405, "POST only");
+      if (!allowedOrigins.includes(origin)) return jsonError(403, "Origin not allowed");
+      if (rateLimited(ip)) return jsonError(429, "Rate limited — slow down");
+      return handleEnhancedTx(request, env, cors);
     }
     if (request.method !== "POST") return jsonError(405, "POST only");
     if (!allowedOrigins.includes(origin)) return jsonError(403, "Origin not allowed");
