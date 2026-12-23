@@ -30,6 +30,8 @@ const body=await r.text();
 check('meko forwards tools/call with bearer+session', r.status===200 && /ok/.test(body) &&
   seen.at(-1)[0]==='https://mcp.mekodata.ai/mcp' &&
   seen.at(-1)[1].headers.Authorization==='Bearer test-key' &&
+  seen.at(-1)[1].headers['User-Agent']==='meko-mcp-installer/1.0' &&
+  seen.every(([,o])=>o.headers['User-Agent']==='meko-mcp-installer/1.0') &&
   seen.at(-1)[1].headers['Mcp-Session-Id']==='s1' &&
   JSON.parse(seen.at(-1)[1].body).params.name==='memory_add');
 check('cors header for allowed origin', r.headers.get('Access-Control-Allow-Origin')==='https://solwatch.pages.dev');
