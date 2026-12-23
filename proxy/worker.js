@@ -70,6 +70,7 @@ async function mekoCall(env, payload) {
     "Content-Type": "application/json",
     "Accept": "application/json, text/event-stream",
     "Authorization": `Bearer ${env.MEKO_API_KEY}`,
+    "User-Agent": "meko-mcp-installer/1.0",
   };
   const init = await fetch("https://mcp.mekodata.ai/mcp", {
     method: "POST", headers,
