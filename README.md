@@ -137,7 +137,7 @@ Shipped now, on real public data only:
 Still **3 live, 9 partial, 0 planned** for the 12 modules. Phase 8's
 closed-app alert backend is **live and configured** (health verified
 23 Dec 2026: KV + Telegram + Helius green, webhook registered with no
-pending updates or errors; Divine paired via @Solwatch_alert_bot,
+pending updates or errors; Divine paired via [@Solwatch_alert_bot](https://t.me/Solwatch_alert_bot),
 registered 1 wallet, and `/status` confirmed it). First movement alert
 is pending that wallet actually moving — registration baselines old
 transactions by design. The app panel shows configured /
@@ -179,7 +179,7 @@ not-configured honestly.
   register + `/status` verified with 1 wallet. Remaining proof: first
   movement alert when a registered wallet transacts; monitor Helius
   credit burn over the first day.
-- Housekeeping: service-worker shell cache v13, version label v2.2.
+- Housekeeping: service-worker shell cache v14, version label v2.2.
   Tests: `node scripts/test-phase8.mjs` (47 checks: pairing
   issue/consume/expiry/single-use, register validation/caps/baseline,
   status/unregister auth, cron detection/dedupe/caps/revival, alert
