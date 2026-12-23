@@ -251,5 +251,18 @@ check('funder grouping: single holder never forms a group',
 check('funder grouping: nothing checked = not run, honest',
   A.groupCommonFunders([]).available === false);
 
+/* Compare table must fit phone width: auto table layout let the
+   evidence column push token B off-screen (found in demo capture). */
+import { readFileSync } from 'node:fs';
+const css = readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
+check('compare table: fixed layout so both token columns fit on phones',
+  /\.compare-table\{table-layout:fixed\}/.test(css) &&
+  /\.compare-table th,\.compare-table td\{[^}]*overflow-wrap:anywhere/.test(css));
+check('compare table: token B column exempt from global mobile 3rd-column hide',
+  /\.compare-table th:nth-child\(3\),\.compare-table td:nth-child\(3\)\{display:table-cell\}/.test(css));
+check('module runner: grid track cannot blow out past phone width',
+  /\.module-runner\{[^}]*grid-template-columns:minmax\(0,1fr\)/.test(css) &&
+  /\.module-runner>\*\{min-width:0\}/.test(css));
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
