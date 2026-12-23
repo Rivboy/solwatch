@@ -601,11 +601,63 @@ async function fetchBscWatch(address) {
 }
 
 /* ========================= shared memory (agents) =========================
-   MemoryStore is the Meko swap point for ContextCon: today it persists to
-   localStorage; wiring Meko means replacing read/write with memory_add /
-   memory_search calls through a server proxy (API key never in browser). */
+   MemoryStore tries Meko shared memory through the proxy (/meko route,
+   MEKO_API_KEY stays server-side) and always keeps a local cache.
+   Source label is honest: Meko only claimed after a successful call. */
+const MEKO_PROXY_URL = 'https://solwatch-proxy.divboy542.workers.dev/meko';
+function mekoToolCall(name, args, id) {
+  return { jsonrpc: '2.0', id: id ?? 1, method: 'tools/call',
+    params: { name, arguments: args || {} } };
+}
+function parseMekoResult(json) {
+  if (!json || json.error) return { ok: false,
+    error: (json && json.error && json.error.message) || 'Meko unavailable' };
+  const r = json.result || {};
+  if (r.isError) return { ok: false, error: 'Meko tool error' };
+  const text = (r.content || []).filter((c) => c.type === 'text')
+    .map((c) => c.text).join('\n');
+  return { ok: true, text, structured: r.structuredContent || null };
+}
 const MemoryStore = {
   KEY: 'solwatch.memory.v1',
+  source: 'local cache (checking Meko…)',
+  setSource(label) {
+    this.source = label;
+    const el = typeof document !== 'undefined' && document.getElementById('memorySource');
+    if (el) el.textContent = 'Memory: ' + label;
+  },
+  async meko(name, args) {
+    const res = await fetch(MEKO_PROXY_URL, { method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(mekoToolCall(name, args)) });
+    const text = await res.text();
+    let json = null;
+    try { json = JSON.parse(text); } catch {
+      const line = text.split('\n').find((l) => l.startsWith('data:'));
+      if (line) { try { json = JSON.parse(line.slice(5)); } catch { /* keep null */ } }
+    }
+    const parsed = parseMekoResult(json);
+    if (!res.ok || !parsed.ok) throw new Error(parsed.error || ('HTTP ' + res.status));
+    return parsed;
+  },
+  async probeMeko() {
+    try {
+      await this.meko('datapack_list', {});
+      this.setSource('Meko shared memory via proxy + local cache');
+    } catch (e) {
+      this.setSource(/not configured/i.test(e.message)
+        ? 'local only — Meko key not configured on proxy yet'
+        : 'local only — Meko unreachable, using on-device cache');
+    }
+  },
+  syncToMeko(text) {
+    this.meko('memory_add', { text, agent_id: 'solwatch' })
+      .then(() => this.setSource('Meko shared memory via proxy + local cache'))
+      .catch(() => { /* local cache already saved; label stays honest */ });
+  },
+  async searchMeko(query) {
+    return this.meko('memory_search', { query, agent_id: 'solwatch', limit: 5 });
+  },
   read() {
     try { return JSON.parse(localStorage.getItem(this.KEY)) || { notes: [], scans: {} }; }
     catch { return { notes: [], scans: {} }; }
@@ -617,6 +669,7 @@ const MemoryStore = {
     d.notes = d.notes.slice(0, 80);
     this.write(d);
     renderNotes();
+    this.syncToMeko(`SOLWATCH ${agent} agent note${subject ? ' about ' + subject : ''}: ${text}`);
   },
   previousScan(address) { return this.read().scans[address] || null; },
   saveScan(address, summary) {
@@ -2404,7 +2457,7 @@ if (typeof document !== 'undefined') document.addEventListener('DOMContentLoaded
   if (!location.hash) history.replaceState(null, '', '#home');
   showView(viewFromHash(), { updateHash: false });
   $('#statScans').textContent = MemoryStore.scanCount();
-  renderAlerts(); renderNotes(); renderWatchlist(); renderCoordinated(); renderRoadmapModules();
+  renderAlerts(); renderNotes(); MemoryStore.probeMeko(); renderWatchlist(); renderCoordinated(); renderRoadmapModules();
   $('#roadmapDetailClose').addEventListener('click', closeRoadmapModule);
   loadMarket();
 
@@ -2433,7 +2486,7 @@ if (typeof module !== 'undefined' && module.exports) {
     freshWalletCluster, bundleHeuristic, liquidityAnalysis, FRESH_WALLET_DAYS,
     lpLockAnalysis, insiderAnalysis, launchpadAnalysis, smartMoneyOverlap,
     dumpReplayTimeline, analystEvidence, analystAnswer, alertScoreboard, holderChurnDelta,
-    ROADMAP_MODULES };
+    ROADMAP_MODULES, mekoToolCall, parseMekoResult };
 }
 
 /* ---------- PWA: service worker + install prompt ---------- */
