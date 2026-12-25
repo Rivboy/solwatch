@@ -414,13 +414,13 @@ function enhancedRequest(body, { origin = 'https://solwatch.pages.dev',
 const indexHtml = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
 const appJs = readFileSync(new URL('../app.js', import.meta.url), 'utf8');
 const swJs = readFileSync(new URL('../sw.js', import.meta.url), 'utf8');
-check('ui: v2.3 + evidence-grade explainer + confirmed wording',
-  indexHtml.includes('SOLWATCH v2.3 Phase 9') &&
+check('ui: v2.3.1 + evidence-grade explainer + confirmed wording',
+  indexHtml.includes('SOLWATCH v2.3.1 Phase 9') &&
   indexHtml.includes('indexed-confirmed') &&
   indexHtml.includes('Confirmed swap') &&
   appJs.includes('Evidence grade: indexed-confirmed') &&
   appJs.includes('fetchEnhancedTransactions'));
-check('ui: service worker cache v15', swJs.includes('solwatch-shell-v15'));
+check('ui: service worker cache v16', swJs.includes('solwatch-shell-v16'));
 check('ui: telegram bot link still prominent',
   indexHtml.includes('https://t.me/Solwatch_alert_bot'));
 
