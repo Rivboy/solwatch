@@ -1,5 +1,5 @@
 'use strict';
-/* SOLWATCH v2.3 (Phase 9 indexed swap decoding via Helius Enhanced
+/* SOLWATCH v2.3.1 (Phase 9 indexed swap decoding via Helius Enhanced
    Transactions through the proxy, evidence-graded confirmed vs inferred;
    Phase 8 backend Telegram alerts live; Phase 7 dev history + launchpad truth;
    Phase 6 live watch; Phase 5 evidence depth; Phase 4 made
@@ -68,13 +68,31 @@ function fmtPct(n, digits = 2) {
 }
 function timeAgo(unixSec) {
   if (!unixSec) return 'time unknown';
-  const s = Math.max(0, Math.floor(Date.now() / 1000) - unixSec);
+  const s = Math.max(0, Math.round(Date.now() / 1000 - unixSec));
   if (s < 60) return s + 's ago';
   if (s < 3600) return Math.floor(s / 60) + 'm ago';
   if (s < 86400) return Math.floor(s / 3600) + 'h ago';
   if (s < 86400 * 30) return Math.floor(s / 86400) + 'd ago';
   if (s < 86400 * 365) return Math.floor(s / (86400 * 30)) + 'mo ago';
   return (s / (86400 * 365)).toFixed(1) + 'y ago';
+}
+/* Plain wording for 24h buy/sell imbalance ((buys-sells)/(buys+sells)). */
+function imbalanceLabel(imbalance) {
+  if (imbalance === null || imbalance === undefined ||
+      !Number.isFinite(imbalance)) return 'no trade data';
+  if (Math.abs(imbalance) < 0.01) return 'buys and sells balanced';
+  const pct = Math.abs(imbalance * 100).toFixed(1) + '% imbalance';
+  return (imbalance > 0 ? 'more buys than sells' : 'more sells than buys') +
+    ' · ' + pct;
+}
+/* Liquidity-depth sentence, only as strong as the number allows. */
+function liquidityDepthNote(liqUsd) {
+  if (liqUsd === null || liqUsd === undefined || !Number.isFinite(liqUsd))
+    return '';
+  if (liqUsd < 10000) return ' Thin liquidity means exits move price hard.';
+  if (liqUsd < 50000)
+    return ' Liquidity is modest — larger exits will still move price.';
+  return '';
 }
 function fmtDate(unixSec) {
   if (!unixSec) return '—';
@@ -936,7 +954,7 @@ function computeTokenRisk({ mintInfo, holders, supplyUi, dex }) {
           return la.liqMcapRatio !== null
             ? `, ${(la.liqMcapRatio * 100).toFixed(2)}% of market cap. LP lock status UNKNOWN.`
             : '. LP lock status UNKNOWN.'; })() +
-        ' Thin liquidity means exits move price hard.' });
+        liquidityDepthNote(liq) });
   } else {
     factors.push({ name: 'Liquidity depth', score: 10, max: 20, evidence: 'No DexScreener pool found — liquidity unknown (may be unlisted or brand new), scored neutral.' });
   }
@@ -1138,7 +1156,7 @@ function bundleHtml(bundle) {
     </div>
     ${bundle.firstSignature ? `<p class="hint">First reached tx: <a href="${esc(solscanTx(bundle.firstSignature))}" target="_blank" rel="noopener">${esc(short(bundle.firstSignature))} ↗</a> · slot ${bundle.firstSlot.toLocaleString()} · ${esc(fmtDate(bundle.firstBlockTime))}</p>` : ''}`
     : `<div class="empty">${esc(bundle.verdict)}</div>`}
-  <p class="hint">${esc(bundle.verdict)}</p>`;
+  ${bundle.available ? `<p class="hint">${esc(bundle.verdict)}</p>` : ''}`;
 }
 function liquidityHtml(liqA) {
   if (!liqA) return '';
@@ -1151,7 +1169,7 @@ function liquidityHtml(liqA) {
       <div class="card"><label>Pool age</label><div class="big">${liqA.pairAgeDays !== null ? (liqA.pairAgeDays < 1 ? Math.round(liqA.pairAgeDays * 24) + 'h' : liqA.pairAgeDays.toFixed(1) + 'd') : '—'}</div>
         <small>deepest pair created ${liqA.deepest.pairCreatedAt ? esc(fmtDate(liqA.deepest.pairCreatedAt / 1000)) : 'unknown'}</small></div>
       <div class="card"><label>24h buys vs sells</label><div class="big">${liqA.buys24h !== null ? liqA.buys24h.toLocaleString() + ' / ' + liqA.sells24h.toLocaleString() : '—'}</div>
-        <small>${liqA.imbalance !== null ? 'imbalance ' + (liqA.imbalance * 100).toFixed(1) + '% (buy-positive)' : 'no trade data'}</small></div>
+        <small>${esc(imbalanceLabel(liqA.imbalance))}</small></div>
       <div class="card"><label>24h volume / turnover</label><div class="big">${liqA.volume24hUsd !== null ? fmtUsd(liqA.volume24hUsd) : '—'}</div>
         <small>${liqA.turnover !== null ? liqA.turnover.toFixed(2) + '× deepest liquidity' : 'turnover unknown'}</small></div>
       <div class="card"><label>LP lock status</label><div class="big warn">UNKNOWN</div>
@@ -1180,15 +1198,16 @@ async function scanToken(rawMint) {
   btn.disabled = true; btn.textContent = 'Investigating…';
   box.innerHTML = '<div class="loading"><span class="spinner"></span> Reading mint account, supply, largest holders and liquidity from live sources… public RPC is sequential, this can take a few seconds.</div>';
   try {
-    const [account, supply, dex, rc] = await Promise.all([
+    const [account, supply, dex, rc, gecko] = await Promise.all([
       rpc('getAccountInfo', [mint, { encoding: 'jsonParsed' }]).catch(() => null),
       rpc('getTokenSupply', [mint]).catch(() => null),
       fetchDexScreener(mint),
       fetchRugCheck(mint),
+      fetchGeckoTokenPools(mint),
     ]);
     const lock = lpLockAnalysis(rc);
     const insider = insiderAnalysis(rc);
-    const launchpad = launchpadAnalysis(rc, dex);
+    const launchpad = launchpadAnalysis(rc, dex, gecko);
     if (!account || !account.value) throw new Error('No account found at that address on mainnet-beta. Is it a token mint?');
     const parsed = account.value.data && account.value.data.parsed;
     const mintInfo = parsed && parsed.type === 'mint' ? parsed.info : null;
@@ -1223,6 +1242,28 @@ async function scanToken(rawMint) {
       creatorCandidates: creator.candidates });
     const holderSnapshot = HolderSnapshots.record(mint, rc);
 
+    /* Read the previous scan BEFORE overwriting it, then save THIS
+       scan before storing its alerts: the scoreboard judges an
+       alert only against a scan strictly later than the alert,
+       so alerts stored after saveScan can never be judged by
+       this same scan — only a real later re-scan counts. */
+    const prev = MemoryStore.previousScan(mint);
+    MemoryStore.saveScan(mint, { kind: 'token', symbol, risk: risk.total, top10: conc ? conc.top10 : undefined, supplyUi,
+      freshCluster: { flagged: freshCluster.flagged, freshCount: freshCluster.freshCount, freshPct: freshCluster.freshPct,
+        commonFunderGroups: freshCluster.funder ? freshCluster.funder.groups.length : 0 },
+      bundleLevel: bundle.available ? bundle.level : null,
+      liqMcapRatio: liquidity.liqMcapRatio,
+      totalHolders: rc && rc.totalHolders ? rc.totalHolders : undefined,
+      priceUsd: price, liquidityUsd: liq,
+      lockStatus: lock.lockStatus, nextUnlock: lock.nextUnlock ? lock.nextUnlock.unlockDate : null,
+      insiderPct: insider.available ? insider.insiderPct : undefined,
+      launchpadStage: launchpad.stage,
+      creatorCandidates: creator.candidates.map((c) => ({ address: c.address, confidence: c.confidence, roles: c.roles })),
+      holderSnapshotAt: holderSnapshot.curr ? holderSnapshot.curr.at : null,
+      holderChurn: { entered: holderSnapshot.diff.entered.length,
+        exited: holderSnapshot.diff.exited.length,
+        changed: holderSnapshot.diff.changed.length,
+        baseline: holderSnapshot.diff.baseline } });
     // Alerts from real findings
     if (mintInfo.mintAuthority) Alerts.push('warning', `${symbol}: mint authority not revoked`,
       'Dev can mint new supply at any time. Mint authority ' + short(mintInfo.mintAuthority) + '.', solscanToken(mint), { subject: mint });
@@ -1254,7 +1295,7 @@ async function scanToken(rawMint) {
       'Mint and freeze authority are both revoked — a positive safety signal.', solscanToken(mint), { subject: mint });
 
     // Agent notes + memory comparison
-    const prev = MemoryStore.previousScan(mint);
+    /* prev was read before saveScan overwrote it (above). */
     MemoryStore.addNote('Watcher',
       `${symbol} scanned: supply ${fmtNum(supplyUi)}, price ${price !== null ? fmtUsd(price) : 'unknown'}, liquidity ${liq !== null ? fmtUsd(liq) : 'unknown'}, risk ${risk.total}/100 (${risk.category}).`, mint);
     MemoryStore.addNote('Risk',
@@ -1278,22 +1319,6 @@ async function scanToken(rawMint) {
       `${symbol} Phase 3: fresh-cluster ${freshCluster.available ? freshCluster.freshCount + ' fresh in top-' + freshCluster.sampleSize + ' sample (' + freshCluster.freshPct.toFixed(2) + '%)' + (freshCluster.flagged ? ' FLAGGED' : '') : 'unavailable'}; ` +
       `bundle heuristic ${bundle.available ? bundle.level : 'not run (launch window not reached)'}; ` +
       `liquidity ${liquidity.available ? fmtUsd(liquidity.liquidityUsd) + (liquidity.liqMcapRatio !== null ? ' (' + (liquidity.liqMcapRatio * 100).toFixed(2) + '% of mcap)' : '') : 'unknown'}, LP lock UNKNOWN.`, mint);
-    MemoryStore.saveScan(mint, { kind: 'token', symbol, risk: risk.total, top10: conc ? conc.top10 : undefined, supplyUi,
-      freshCluster: { flagged: freshCluster.flagged, freshCount: freshCluster.freshCount, freshPct: freshCluster.freshPct,
-        commonFunderGroups: freshCluster.funder ? freshCluster.funder.groups.length : 0 },
-      bundleLevel: bundle.available ? bundle.level : null,
-      liqMcapRatio: liquidity.liqMcapRatio,
-      totalHolders: rc && rc.totalHolders ? rc.totalHolders : undefined,
-      priceUsd: price, liquidityUsd: liq,
-      lockStatus: lock.lockStatus, nextUnlock: lock.nextUnlock ? lock.nextUnlock.unlockDate : null,
-      insiderPct: insider.available ? insider.insiderPct : undefined,
-      launchpadStage: launchpad.stage,
-      creatorCandidates: creator.candidates.map((c) => ({ address: c.address, confidence: c.confidence, roles: c.roles })),
-      holderSnapshotAt: holderSnapshot.curr ? holderSnapshot.curr.at : null,
-      holderChurn: { entered: holderSnapshot.diff.entered.length,
-        exited: holderSnapshot.diff.exited.length,
-        changed: holderSnapshot.diff.changed.length,
-        baseline: holderSnapshot.diff.baseline } });
     Watchlist.add('token', mint, symbol);
     $('#statScans').textContent = MemoryStore.scanCount();
 
@@ -2308,13 +2333,24 @@ function launchpadAnalysis(rc, dex, gecko, pump) {
         : ' Pump.fun API returned coin data without a progress number, so no curve % is shown.')
       : ' ' + pump.reason + '.')
     : '';
+  const geckoReason = gecko && !gecko.available
+    ? (gecko.reason || 'GeckoTerminal unavailable') : null;
+  /* A failed/rate-limited GeckoTerminal call is UNKNOWN pool count,
+     never a bare "0 pool(s)" — only a real empty result is zero. */
+  const geckoPart = geckoPools.length
+    ? `${geckoPools.length} GeckoTerminal pool(s) on its first page`
+    : geckoReason
+      ? (/no pools/i.test(geckoReason)
+        ? `0 GeckoTerminal pool(s) (${geckoReason})`
+        : `GeckoTerminal pool count unknown (${geckoReason})`)
+      : 'GeckoTerminal not queried (pool count unknown)';
   const poolNote = poolCount
-    ? ` ${pairs.length} DexScreener pair(s) and ${geckoPools.length} GeckoTerminal pool(s) on their first pages (pages overlap — not a union count; dexes: ${dexIds.join(', ') || 'unknown'})` +
+    ? ` ${pairs.length} DexScreener pair(s) and ${geckoPart} (pages overlap — not a union count; dexes: ${dexIds.join(', ') || 'unknown'})` +
       (geckoDeepest && geckoDeepest.reserveUsd !== null
         ? `, deepest GeckoTerminal reserve ${fmtUsd(geckoDeepest.reserveUsd)} on ${geckoDeepest.dexId || 'unknown dex'}` : '') +
       (oldestPoolAt ? `, oldest pool ${fmtDate(oldestPoolAt)} (${deepestPoolAgeDays < 1 ? Math.round(deepestPoolAgeDays * 24) + 'h' : deepestPoolAgeDays.toFixed(1) + 'd'} old)` : '') +
       (poolCount >= 2 ? ' — multi-pool trading.' : '.')
-    : ' No pools observed on DexScreener/GeckoTerminal.';
+    : ` No DexScreener pairs observed; ${geckoPart}.`;
   let stage, verdict;
   if (pump && pump.available && pump.complete === true) {
     stage = 'Graduated / migrated (observed)';
@@ -2332,13 +2368,13 @@ function launchpadAnalysis(rc, dex, gecko, pump) {
       ' Graduation watch does not apply unless a launchpad origin is proven.';
   } else {
     stage = 'Unknown';
-    verdict = 'No launchpad or AMM pool evidence found (RugCheck/DexScreener/GeckoTerminal). Stage unknown — not estimated.' + pumpNote;
+    verdict = 'No launchpad or AMM pool evidence found (RugCheck/DexScreener/GeckoTerminal). Stage unknown — not estimated.' + poolNote + pumpNote;
   }
   return { available: !!(rc || dex || geckoPools.length || (pump && pump.available)),
     stage, launchpad, deployPlatform, dexIds,
     pumpPool: curvePool, pumpSwapPool, ammPool, poolCount,
     geckoPoolCount: geckoPools.length,
-    geckoReason: gecko && !gecko.available ? gecko.reason : null,
+    geckoReason,
     deepestReserveUsd: geckoDeepest ? geckoDeepest.reserveUsd : null,
     oldestPoolAt, deepestPoolAgeDays, multiPool: poolCount >= 2,
     curveProgressPct, verdict };
@@ -4006,10 +4042,11 @@ const TelegramAlerts = {
 
 /* ---- Analyst runtime (compare / changed / insiders / topic) ---- */
 async function fetchAnalystToken(mint) {
-  const [account, dex, rc] = await Promise.all([
+  const [account, dex, rc, gecko] = await Promise.all([
     rpc('getAccountInfo', [mint, { encoding: 'jsonParsed' }]).catch(() => null),
     fetchDexScreener(mint),
     fetchRugCheck(mint),
+    fetchGeckoTokenPools(mint),
   ]);
   const parsed = account && account.value && account.value.data &&
     account.value.data.parsed;
@@ -4024,7 +4061,7 @@ async function fetchAnalystToken(mint) {
   const lock = lpLockAnalysis(rc);
   const insider = insiderAnalysis(rc);
   return { mint, mintInfo, dex, rc, holders, risk, lock, insider,
-    launchpad: launchpadAnalysis(rc, dex),
+    launchpad: launchpadAnalysis(rc, dex, gecko),
     symbol: dex ? dex.deepest.baseToken.symbol
       : (rc && rc.tokenMeta ? rc.tokenMeta.symbol : short(mint)),
     name: dex ? dex.deepest.baseToken.name : 'Unknown token',
@@ -5022,10 +5059,16 @@ async function runModuleLive(m) {
       const { classified } = await classifyWalletSignatures(addr, sigs.slice(0, 6));
       const act = activityScore(sigs);
       let holdingsCount = 0;
-      try { const h = await rpc('getTokenAccountsByOwner', [addr,
-        { programId: 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA' }, { encoding: 'jsonParsed' }]);
-        holdingsCount = (h.value || []).filter((a) =>
-          a.account.data.parsed.info.tokenAmount.uiAmount > 0).length; } catch { /* unknown */ }
+      /* Classic SPL + Token-2022, same as the wallet scan — SPL-only
+         undercounted holdings (Token-2022 accounts were invisible). */
+      for (const programId of ['TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA',
+        'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb']) {
+        try { const h = await rpc('getTokenAccountsByOwner', [addr,
+          { programId }, { encoding: 'jsonParsed' }]);
+          holdingsCount += (h.value || []).filter((a) =>
+            a.account.data.parsed.info.tokenAmount.uiAmount > 0).length;
+        } catch { /* program may have no accounts / RPC limit — continue */ }
+      }
       let launchHistory = null;
       if (m.id === 'dev-reputation') {
         try { launchHistory = await fetchLaunchHistory(addr); }
@@ -5050,7 +5093,7 @@ async function runModuleLive(m) {
       out.innerHTML = cardsHtml([['Reputation caution', rep.score + '/100', rep.score >= 60 ? 'bad' : rep.score >= 35 ? 'warn' : 'good', rep.grade],
         ['SOL balance', fmtNum(bal.value / 1e9, 4), '', 'live RPC'],
         ['Activity', act.score + '/100', '', act.verdict],
-        ['Holdings', String(holdingsCount), '', 'SPL positions > 0']]) +
+        ['Holdings', String(holdingsCount), '', 'SPL + Token-2022 positions > 0']]) +
         rep.factors.map((f) => `<div class="factor"><div class="row"><strong>${esc(f.name)}</strong><span>${f.points} pts</span></div><p>${esc(f.evidence)}</p></div>`).join('') +
         `<p class="hint">${esc(rep.disclaimer)} Transfer ≠ sale in every classification above.</p>` +
         (launchHistory ? launchHistoryHtml(launchHistory)
@@ -5360,7 +5403,8 @@ if (typeof module !== 'undefined' && module.exports) {
     ENHANCED_TX_BATCH_CAP, ENHANCED_TX_CACHE_CAP,
     telegramPanelState, watchWalletsPayload, isValidPairCodeInput,
     TELEGRAM_BOT_USERNAME, TELEGRAM_MAX_WALLETS,
-    ROADMAP_MODULES, mekoToolCall, parseMekoResult };
+    ROADMAP_MODULES, mekoToolCall, parseMekoResult,
+    timeAgo, imbalanceLabel, liquidityDepthNote, bundleHtml };
 }
 
 /* ---------- PWA: service worker + install prompt ---------- */
